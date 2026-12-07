@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   windows:
     name: Windows – Vectorworks 2027
@@ -47,3 +50,13 @@ jobs:
         with:
           name: auvisoLink-Windows-VW2027
           path: dist
+
+      - name: Als Download veröffentlichen (Release "neuester Build")
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Compress-Archive -Path dist\* -DestinationPath auvisoLink-Windows-VW2027.zip -Force
+          gh release delete neuester-build --cleanup-tag --yes -R ${{ github.repository }} 2>$null
+          gh release create neuester-build auvisoLink-Windows-VW2027.zip -R ${{ github.repository }} --title "auviso Link – neuester Build (Windows, Vectorworks 2027)" --notes "Automatisch gebaut aus Commit ${{ github.sha }}. ZIP entpacken, auvisoLink.vlb und auvisoLink.vwr in den Plug-ins-Ordner von Vectorworks 2027 kopieren." --latest
