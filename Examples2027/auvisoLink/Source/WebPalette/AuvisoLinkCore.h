@@ -2,6 +2,7 @@
 // Entscheidet, WANN die Python-Engine (link_tick) laufen muss, und schreibt den Heartbeat.
 // Läuft komplett im Hauptthread (aufgerufen aus dem Takt der Link-Palette) – kein eigener Thread.
 #pragma once
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
