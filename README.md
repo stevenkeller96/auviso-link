@@ -13,6 +13,10 @@ GitHub baut das Plug-in bei jeder Änderung automatisch (Windows, Vectorworks 20
 
 ZIP entpacken und direkt mit Schritt 4 „Installieren“ weitermachen. Die Schritte 1–3 braucht es nur, wenn ihr selbst bauen wollt.
 
+**Danach aktualisiert sich alles selbst:** Die auviso Tools (ab v4.10.0) prüfen alle 4 Stunden beim Start eines Befehls, ob hier eine neue Version liegt, und installieren Skript und Plug-in automatisch. Von Hand: Befehl **813 auviso Update**. Das Skript gilt sofort, das Plug-in nach dem nächsten Neustart von Vectorworks. Alte Versionen liegen in `~/auviso-link/backup`.
+
+Inhalt: `python/auviso_Spotlight_Tools.py` (Skript), `version.json` (Version, Neuheiten, Plug-in-Prüfsumme), `Examples2027/auvisoLink` (Plug-in-Quellen).
+
 ## Was du brauchst
 
 | | Mac | Windows |
