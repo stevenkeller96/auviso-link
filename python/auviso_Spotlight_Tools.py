@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.11.0"
+VERSION = "4.12.0"
 
 
 UNIVERSE_SIZE = 512
@@ -15226,6 +15226,38 @@ def _link_rec(h, rec, fields):
     return {f: str(get_custom_field(h, rec, f, "") or "") for f in fields}
 
 
+_LINK_PROJECT_CACHE = {"t": 0.0, "v": None}
+
+
+def link_project_info():
+    """Projektdaten aus den Planköpfen (Title Block Border) der Layouts – für Exporte der auviso App.
+    Pro Feld der erste nicht-leere Wert; 15 s zwischengespeichert (ForEachObject über alles ist teuer)."""
+    import time
+    if _LINK_PROJECT_CACHE["v"] is not None and time.time() - _LINK_PROJECT_CACHE["t"] < 15:
+        return _LINK_PROJECT_CACHE["v"]
+    info = {"number": "", "name": "", "venue": "", "client": "", "date": "", "drawn_by": "", "file": "",
+            "sheets": 0}
+    try:
+        info["file"] = _doc_stem()
+    except Exception:
+        pass
+    try:
+        tbs = all_title_block_borders()
+        info["sheets"] = len(tbs)
+        proj = (("number", "project_number"), ("name", "project_name"), ("venue", "venue"),
+                ("client", "client"), ("date", "project_date"))
+        for h in tbs:
+            for k, key in proj:
+                if not info[k]:
+                    info[k] = _pm_get(h, TITLEBLOCK_PROJECT_RECORD, TITLEBLOCK_PROJECT_FIELDS[key]).strip()
+            if not info["drawn_by"]:
+                info["drawn_by"] = _pm_get(h, TITLEBLOCK_SHEET_RECORD, TITLEBLOCK_SHEET_FIELDS["drawn_by"]).strip()
+    except Exception:
+        pass
+    _LINK_PROJECT_CACHE.update(t=time.time(), v=info)
+    return info
+
+
 def link_snapshot():
     """Kompletter Stand des Dokuments als Daten (nur lesen, keine Tabellen/Seiteneffekte)."""
     conv = units_per_meter() or 1.0
@@ -15278,6 +15310,7 @@ def link_snapshot():
     out["tools"] = [{"tab": t[0], "section": t[1], "label": t[2], "func": t[3], "hint": t[4], "help": t[5]} for t in TOOLS]
     out["tabs"] = [{"key": k, "label": l, "intro": i} for k, l, i in TABS]
     out["cable_types"] = sorted(CABLE_STOCK)
+    out["project"] = link_project_info()
     return out
 
 
