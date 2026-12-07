@@ -6,6 +6,13 @@ automatisch aus und schickt jede Änderung im Plan an die App. Man zeichnet ganz
 
 Gebaut wird es aus dem offiziellen SDK-Beispielpaket von Vectorworks (es enthält das SDK samt Bibliotheken).
 
+## Fertiges Plug-in herunterladen (ohne selbst zu bauen)
+
+GitHub baut das Plug-in bei jeder Änderung automatisch (Windows, Vectorworks 2027):
+**https://github.com/stevenkeller96/auviso-link/releases/download/neuester-build/auvisoLink-Windows-VW2027.zip**
+
+ZIP entpacken und direkt mit Schritt 4 „Installieren“ weitermachen. Die Schritte 1–3 braucht es nur, wenn ihr selbst bauen wollt.
+
 ## Was du brauchst
 
 | | Mac | Windows |
