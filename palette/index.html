@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>auviso Link</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef1f3,#1e2124);--ink:light-dark(#0c0e10,#eef1f3);--mute:light-dark(#56606a,#9aa4ad);--line:light-dark(#c3cbd2,#3a4046)}
+*{box-sizing:border-box}
+body{margin:0;padding:12px;background:var(--bg);color:var(--ink);font:13px/1.45 -apple-system,"Segoe UI",system-ui,sans-serif}
+.row{display:flex;align-items:center;gap:8px}
+.dot{width:12px;height:12px;border-radius:50%;background:#888;flex:none}
+.dot.live{background:#2fbf6f;box-shadow:0 0 0 4px #2fbf6f33}.dot.pause{background:#f0a52e}.dot.err{background:#e8251a}
+h1{font-size:16px;margin:0;font-weight:650}
+.st{color:var(--mute);margin:6px 0 10px}
+.grid{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin-bottom:12px}
+.grid span:nth-child(odd){color:var(--mute)}
+.grid span:nth-child(even){font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+button{font:inherit;padding:6px 10px;border-radius:6px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
+button:hover{border-color:var(--ink)}
+</style>
+</head>
+<body>
+<div class="row"><span class="dot" id="dot"></span><h1 id="title">auviso Link</h1></div>
+<div class="st" id="st">Starte …</div>
+<div class="grid">
+  <span>Abgleiche</span><span id="ticks">0</span>
+  <span>Letzter</span><span id="last">–</span>
+  <span>Ordner</span><span id="dir">–</span>
+  <span>Oberfläche</span><span id="ui">–</span>
+</div>
+<div class="row"><button id="pause">Pausieren</button><button id="now">Jetzt abgleichen</button><button id="reload" title="Palette neu laden">↻</button></div>
+<script>
+{
+  // Diese Seite gibt es zweimal: eingebaut (auvisoLink.vwr) und aktualisierbar (~/auviso-link/palette).
+  // Die aktualisierbare lädt sich selbst neu, sobald das auviso Update eine neue Version ablegt.
+  const UI_REV = "3";
+  const $ = id => document.getElementById(id);
+  const params = new URLSearchParams(location.search);
+  const external = location.protocol === "file:" && params.has("builtin");
+  let busy = false, paused = false, okRun = true, stamp = null;
+  $("ui").textContent = (external ? "aktualisierbar" : "eingebaut") + " · r" + UI_REV;
+  function show(s) {
+    if (!s) return;
+    if (external && s.uiStamp !== undefined) {
+      if (stamp === null) stamp = s.uiStamp;
+      else if (s.uiStamp && s.uiStamp !== stamp) { location.reload(); return; }
+    }
+    paused = !!s.paused; okRun = s.ok !== false;
+    $("ticks").textContent = s.ticks;
+    $("dir").textContent = s.dir || "–";
+    if (s.ran) $("last").textContent = new Date().toLocaleTimeString("de-CH");
+    $("pause").textContent = paused ? "Fortsetzen" : "Pausieren";
+    $("dot").className = "dot " + (!okRun ? "err" : paused ? "pause" : "live");
+    $("st").textContent = !okRun ? "Python-Fehler – siehe ~/auviso-link/plugin_error.txt"
+      : paused ? "Pausiert – die App bekommt keine Änderungen" : "Live mit der auviso App";
+  }
+  async function tick() {
+    if (busy) return;
+    busy = true;
+    try { show(await vwAPI.tick()); } catch (e) { $("st").textContent = "Fehler: " + e; $("dot").className = "dot err"; }
+    busy = false;
+  }
+  function start() {
+    $("pause").onclick = async () => { try { show(await vwAPI.setPaused(!paused)); } catch (e) {} };
+    $("now").onclick = async () => { if (busy) return; busy = true; try { show(await vwAPI.syncNow()); } catch (e) {} busy = false; };
+    vwAPI.status().then(show).catch(() => {});
+    setInterval(tick, 300);
+  }
+  $("reload").onclick = () => location.reload();
+  let waited = 0;
+  (function waitForApi() {
+    if (typeof vwAPI !== "undefined") return start();
+    if ((waited += 100) < 2000) return setTimeout(waitForApi, 100);
+    if (external) return location.replace(params.get("builtin"));   // Rückfall auf die eingebaute Seite
+    $("st").textContent = "Diese Seite läuft nur als Palette in Vectorworks."; $("dot").className = "dot err";
+  })();
+}
+</script>
+</body>
+</html>

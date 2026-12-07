@@ -12,6 +12,9 @@
 //      geändert (CUpdateSupport)? Nur dann wird die Python-Engine gestartet:
 //          auviso_Spotlight_Tools.link_tick("plugin")
 //      Die ganze Tool-Logik bleibt in Python. Der Heartbeat für die App kommt direkt aus C++.
+//   4. "Hülle": Die Oberfläche der Palette wird – wenn vorhanden – aus ~/auviso-link/palette/index.html
+//      geladen (vom auviso Update befüllt, ohne Neustart austauschbar). vwAPI.call(name, args) ruft
+//      beliebige Python-Funktionen palette_<name> auf. Neue Funktionen brauchen so kein neues Plug-in.
 
 using namespace WebPalette;
 
@@ -35,6 +38,67 @@ static const char* kPyTick =
 	"    except Exception:\n"
 	"        pass\n";
 
+static const char* kPyCall =
+	"import builtins, sys, vs, traceback, os, json\n"
+	"_d = os.path.join(os.path.expanduser('~'), 'auviso-link')\n"
+	"try:\n"
+	"    [sys.path.append(p) for p in (vs.GetFolderPath(-3), vs.GetFolderPath(3)) if p and p not in sys.path]\n"
+	"    builtins.AUVISO_IMPORT = True\n"
+	"    import auviso_Spotlight_Tools as _auviso\n"
+	"    _auviso.palette_call_file()\n"
+	"except Exception:\n"
+	"    try:\n"
+	"        with open(os.path.join(_d, 'palette_call_out.json'), 'w', encoding='utf-8') as _f:\n"
+	"            json.dump({'ok': False, 'error': traceback.format_exc()}, _f)\n"
+	"    except Exception:\n"
+	"        pass\n";
+
+static bool RunPython(const char* code)
+{
+	using namespace VectorWorks::Scripting;
+	IPythonScriptEnginePtr engine( IID_PythonScriptEngine );
+	if ( ! engine )
+		return false;
+	Boolean on = true;
+	gSDK->SetProgramVariable( varPersistentPythonEngine, &on );
+	if ( engine->ScriptContext_Begin( TXString( code ) ) != kVCOMError_NoError )
+		return false;
+	return engine->ScriptContext_Run() == kVCOMError_NoError;
+}
+
+static std::filesystem::path ExternalPalette()
+{
+	return std::filesystem::path( auviso::LinkCore::linkDir() ) / "palette" / "index.html";
+}
+
+static long long ExternalPaletteStamp()
+{
+	std::error_code ec;
+	const auto p = ExternalPalette();
+	if ( ! std::filesystem::exists( p, ec ) )
+		return 0;
+	const auto t = std::filesystem::last_write_time( p, ec );
+	return ec ? 0 : (long long) t.time_since_epoch().count();
+}
+
+static std::string UrlEncode(const std::string& s, bool keepPath)
+{
+	static const char* hex = "0123456789ABCDEF";
+	std::string out;
+	for ( unsigned char c : s )
+	{
+		if ( isalnum( c ) || c == '-' || c == '_' || c == '.' || c == '~' || ( keepPath && ( c == '/' || c == ':' ) ) )
+			out += (char) c;
+		else
+		{
+			out += '%';
+			out += hex[ c >> 4 ];
+			out += hex[ c & 15 ];
+		}
+	}
+	return out;
+}
+
 static bool RunPythonTick()
 {
 	using namespace VectorWorks::Scripting;
@@ -56,12 +120,14 @@ static bool RunPythonTick()
 	return engine->ScriptContext_Run() == kVCOMError_NoError;
 }
 
+
 // --------------------------------------------------------------------------------------------------------
 BEGIN_WebPalette_DISPATCH_MAP(CPaletteJSProvider)
 ADD_WebPalette_FUNCTION( "tick", OnTick )
 ADD_WebPalette_FUNCTION( "setPaused", OnSetPaused )
 ADD_WebPalette_FUNCTION( "status", OnStatus )
 ADD_WebPalette_FUNCTION( "syncNow", OnSyncNow )
+ADD_WebPalette_FUNCTION( "call", OnCall )
 END_WebPalette_DISPATCH_MAP
 
 CPaletteJSProvider::CPaletteJSProvider( IVWUnknown* parent )
@@ -83,6 +149,7 @@ void CPaletteJSProvider::OnInit(IInitContext* context)
 	context->AddFunctionPromiseSync( "vwAPI.setPaused" );
 	context->AddFunctionPromiseSync( "vwAPI.status" );
 	context->AddFunctionPromiseSync( "vwAPI.syncNow" );
+	context->AddFunctionPromiseSync( "vwAPI.call" );
 
 	if ( ! Link().running() )
 		Link().start();
@@ -97,6 +164,8 @@ static nlohmann::json StatusJson(bool ranPython, bool ok)
 	j["ran"]		= ranPython;
 	j["ok"]			= ok;
 	j["dir"]		= auviso::LinkCore::linkDir();
+	j["uiStamp"]	= ExternalPaletteStamp();
+	j["shell"]		= 2;	// Version der Hülle (Funktionen tick/status/setPaused/syncNow/call)
 	return j;
 }
 
@@ -124,6 +193,41 @@ void CPaletteJSProvider::OnSetPaused(const TXString& objName, const TXString& fu
 	Link().setPaused( ! args.empty() && args[0].is_boolean() && args[0].get<bool>() );
 	Link().writeHeartbeat( Link().paused() ? "paused" : "plugin" );
 	context->Resolve( StatusJson( false, true ) );
+}
+
+// vwAPI.call(name, args): Python palette_<name>(args) – Ein-/Ausgabe über JSON-Dateien im Link-Ordner
+void CPaletteJSProvider::OnCall(const TXString& objName, const TXString& functionName, const std::vector<nlohmann::json>& args, VectorWorks::UI::IJSFunctionCallbackContext* context)
+{
+	const std::filesystem::path dir( auviso::LinkCore::linkDir() );
+	const auto in = dir / "palette_call_in.json";
+	const auto out = dir / "palette_call_out.json";
+	std::error_code ec;
+	std::filesystem::create_directories( dir, ec );
+	std::filesystem::remove( out, ec );
+
+	nlohmann::json req;
+	req["name"] = ( ! args.empty() && args[0].is_string() ) ? args[0].get<std::string>() : std::string();
+	req["args"] = args.size() > 1 ? args[1] : nlohmann::json::object();
+	{
+		std::ofstream f( in, std::ios::binary );
+		f << req.dump();
+	}
+
+	nlohmann::json res;
+	if ( RunPython( kPyCall ) )
+	{
+		std::ifstream f( out, std::ios::binary );
+		if ( f )
+		{
+			try { f >> res; }
+			catch ( ... ) { res = nlohmann::json{ { "ok", false }, { "error", "Antwort von Python unlesbar" } }; }
+		}
+		else
+			res = nlohmann::json{ { "ok", false }, { "error", "Keine Antwort von Python" } };
+	}
+	else
+		res = nlohmann::json{ { "ok", false }, { "error", "Python-Engine nicht verfuegbar" } };
+	context->Resolve( res );
 }
 
 void CPaletteJSProvider::OnStatus(const TXString& objName, const TXString& functionName, const std::vector<nlohmann::json>& args, VectorWorks::UI::IJSFunctionCallbackContext* context)
@@ -192,8 +296,22 @@ bool CExtAuvisoLinkPalette::GetMinimalSize(ViewCoord& outCX, ViewCoord& outCY)
 
 TXString CExtAuvisoLinkPalette::GetInitialURL()
 {
-	// Standard des SDK: html/index.html aus den Ressourcen (auvisoLink.vwr) des Plug-ins
-	return VWFC::PluginSupport::GetStandardURL( "html", "index.html" );
+	// Eingebaut: html/index.html aus den Ressourcen (auvisoLink.vwr) des Plug-ins
+	const TXString builtin = VWFC::PluginSupport::GetStandardURL( "html", "index.html" );
+
+	// Aktualisierbar: ~/auviso-link/palette/index.html (ausser es liegt dort eine Datei "AUS").
+	// Findet die Seite dort vwAPI nicht, springt sie selbst auf die eingebaute Seite zurück (?builtin=...).
+	std::error_code ec;
+	const auto ext = ExternalPalette();
+	if ( std::filesystem::exists( ext, ec ) && ! std::filesystem::exists( ext.parent_path() / "AUS", ec ) )
+	{
+		std::string p = ext.generic_string();
+		if ( ! p.empty() && p[0] == '/' )
+			p.erase( 0, 1 );
+		const std::string url = "file:///" + UrlEncode( p, true ) + "?builtin=" + UrlEncode( builtin.GetStdString(), false );
+		return TXString( url );
+	}
+	return builtin;
 }
 
 // --------------------------------------------------------------------------------------------------------

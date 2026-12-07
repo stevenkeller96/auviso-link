@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.10.0"
+VERSION = "4.11.0"
 
 
 UNIVERSE_SIZE = 512
@@ -15701,8 +15701,81 @@ def update_run(force=False, install=True):
                     res["plugin"] = "installiert"
             except Exception as e:
                 res.update(ok=False, error="Plug-in-Update fehlgeschlagen: {}".format(e))
+    want_ui = str(info.get("palette_hash", ""))
+    if install and want_ui and plugin_installed() and _palette_hash() != want_ui:
+        try:
+            _install_palette(_http_get(UPDATE_REPO_RAW + "palette/index.html", timeout=UPDATE_TIMEOUT * 3))
+            res["palette"] = "installiert"
+        except Exception as e:
+            res.update(ok=False, error="Paletten-Update fehlgeschlagen: {}".format(e))
     _update_state_save(st)
     return res
+
+
+def _palette_path():
+    return os.path.join(os.path.expanduser("~/auviso-link"), "palette", "index.html")
+
+
+def _palette_hash():
+    import hashlib
+    try:
+        with open(_palette_path(), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:16]
+    except Exception:
+        return ""
+
+
+def _install_palette(data):
+    """Oberfläche der Palette 'auviso Link' ersetzen. Die offene Palette lädt sich selbst neu (kein Neustart)."""
+    if b"vwAPI" not in data:
+        raise ValueError("Download unvollständig.")
+    p = _palette_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".download"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, p)
+
+
+# Palette-Funktionen: in der Palette per  await vwAPI.call("name", {...})  aufrufbar (Plug-in-Hülle ab r2).
+# Neue Funktionen hier + neue Palette-Oberfläche = kein neues Plug-in, kein Neustart.
+
+def palette_call_file():
+    d = os.path.expanduser("~/auviso-link")
+    out = os.path.join(d, "palette_call_out.json")
+    try:
+        with open(os.path.join(d, "palette_call_in.json"), encoding="utf-8") as f:
+            req = json.load(f)
+        name = re.sub(r"\W", "", str(req.get("name", "")))
+        func = globals().get("palette_" + name)
+        if not name or not callable(func) or name in ("call_file",):
+            res = {"ok": False, "error": "Unbekannte Palette-Funktion '{}'".format(name)}
+        else:
+            res = {"ok": True, "result": func(req.get("args") or {})}
+    except Exception as e:
+        import traceback
+        res = {"ok": False, "error": "{}\n{}".format(e, traceback.format_exc())}
+    tmp = out + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False, default=str)
+    os.replace(tmp, out)
+
+
+def palette_info(args):
+    st = _update_state()
+    return {"version": VERSION, "auto_update": saved_get("auto_update", "1") != "0",
+            "last_check": st.get("last_check", 0), "plugin_hash": st.get("plugin_hash", "")}
+
+
+def palette_run_tool(args):
+    run_tool(str(args.get("name", "")))
+    return {"done": True}
+
+
+def palette_update(args):
+    _update_state_save(dict(_update_state(), last_check=0))
+    res = update_run()
+    return {"ok": res["ok"], "message": _update_message(res), "latest": res.get("latest", "")}
 
 
 def _update_message(res):
