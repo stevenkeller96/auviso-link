@@ -15616,7 +15616,7 @@ def _cleanup_old_plugin_files():
         pass
 
 
-def _install_plugin(zip_data):
+def _install_plugin(zip_data, want=""):
     """Plug-in-Dateien tauschen. Geladene Dateien lassen sich unter Windows umbenennen, aber nicht
     überschreiben: alte Datei -> *.old-<zeit>, neue Datei an ihren Platz. Aktiv ab dem nächsten Start."""
     import io
@@ -15629,6 +15629,8 @@ def _install_plugin(zip_data):
         build = json.loads(zf.read("build.json").decode("utf-8"))
     if PLUGIN_FILES[0] not in names:
         raise ValueError("Im Download fehlt {}.".format(PLUGIN_FILES[0]))
+    if want and build.get("plugin_hash") and build.get("plugin_hash") != want:
+        return build.get("plugin_hash")   # GitHub baut die neue Version noch: nichts anfassen
     d = _plugin_dir()
     stamp = datetime.now().strftime("%Y%m%d%H%M%S")
     staged = os.path.join(os.path.expanduser("~/auviso-link"), "plugin_neu")
@@ -15693,7 +15695,7 @@ def update_run(force=False, install=True):
             st["plugin_hash"] = want      # frisch von Hand installiert: als aktuell übernehmen
         elif have != want and install:
             try:
-                got = _install_plugin(_http_get(UPDATE_PLUGIN_ZIP, timeout=UPDATE_TIMEOUT * 10))
+                got = _install_plugin(_http_get(UPDATE_PLUGIN_ZIP, timeout=UPDATE_TIMEOUT * 10), want)
                 if got and got != want:
                     res["plugin"] = "wartet"   # GitHub baut noch – beim nächsten Check
                 else:

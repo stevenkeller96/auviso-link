@@ -64,6 +64,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $head = (git ls-remote https://github.com/${{ github.repository }} refs/heads/main).Split()[0]
+          if ($head -ne "${{ github.sha }}") {
+            $remote = (Invoke-WebRequest "https://raw.githubusercontent.com/${{ github.repository }}/$head/version.json").Content | ConvertFrom-Json
+            $mine = Get-Content dist\build.json | ConvertFrom-Json
+            if ($remote.plugin_hash -ne $mine.plugin_hash) { Write-Host "Veralteter Build – Release bleibt unverändert."; exit 0 }
+          }
           Compress-Archive -Path dist\* -DestinationPath auvisoLink-Windows-VW2027.zip -Force
           gh release delete neuester-build --cleanup-tag --yes -R ${{ github.repository }} 2>$null
           gh release create neuester-build auvisoLink-Windows-VW2027.zip -R ${{ github.repository }} --title "auviso Link – neuester Build (Windows, Vectorworks 2027)" --notes "Automatisch gebaut aus Commit ${{ github.sha }}. ZIP entpacken, auvisoLink.vlb und auvisoLink.vwr in den Plug-ins-Ordner von Vectorworks 2027 kopieren." --latest
