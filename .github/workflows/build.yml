@@ -3,6 +3,10 @@ name: Build auviso Link
 on:
   push:
     branches: [main]
+    paths:
+      - "Examples2027/**"
+      - "tools/plugin_hash.py"
+      - ".github/workflows/build.yml"
   workflow_dispatch:
 
 permissions:
@@ -44,6 +48,9 @@ jobs:
           Copy-Item "$out\auvisoLink.vlb" dist\
           Copy-Item -Recurse "$out\auvisoLink.vwr" dist\
           Copy-Item auviso-link\README.md dist\
+          $h = python auviso-link\tools\plugin_hash.py
+          "{`"plugin_hash`": `"$h`", `"commit`": `"${{ github.sha }}`"}" | Set-Content -Encoding utf8NoBOM dist\build.json
+          Get-Content dist\build.json
 
       - name: Plug-in hochladen
         uses: actions/upload-artifact@v4
