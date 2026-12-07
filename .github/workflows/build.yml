@@ -1,0 +1,49 @@
+name: Build auviso Link
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: Windows – Vectorworks 2027
+    runs-on: windows-2022
+    steps:
+      - name: auviso Link auschecken
+        uses: actions/checkout@v4
+        with:
+          path: auviso-link
+
+      - name: Vectorworks SDK 2027 holen (nur benötigte Ordner)
+        shell: pwsh
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/VectorworksDeveloper/SDKExamples.git SDKExamples
+          git -C SDKExamples sparse-checkout set VectorworksSDK/SDK2027 ThirdPartySource Examples2027/WebPaletteExample
+
+      - name: auvisoLink ins SDK kopieren
+        shell: pwsh
+        run: Copy-Item -Recurse -Force auviso-link\Examples2027\auvisoLink SDKExamples\Examples2027\
+
+      - name: MSBuild einrichten
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Bauen (Release x64)
+        shell: pwsh
+        run: msbuild SDKExamples\Examples2027\auvisoLink\auvisoLink2027.sln /p:Configuration=Release /p:Platform=x64 /m /v:minimal
+
+      - name: Ergebnis zusammenstellen
+        shell: pwsh
+        run: |
+          $out = "SDKExamples\Output\2027\_Output\Release"
+          Get-ChildItem $out
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "$out\auvisoLink.vlb" dist\
+          Copy-Item -Recurse "$out\auvisoLink.vwr" dist\
+          Copy-Item auviso-link\README.md dist\
+
+      - name: Plug-in hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: auvisoLink-Windows-VW2027
+          path: dist
