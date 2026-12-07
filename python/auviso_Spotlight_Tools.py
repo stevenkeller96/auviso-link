@@ -15631,6 +15631,12 @@ def _install_plugin(zip_data, want=""):
         raise ValueError("Im Download fehlt {}.".format(PLUGIN_FILES[0]))
     if want and build.get("plugin_hash") and build.get("plugin_hash") != want:
         return build.get("plugin_hash")   # GitHub baut die neue Version noch: nichts anfassen
+    try:
+        with open(os.path.join(_plugin_dir(), PLUGIN_FILES[0]), "rb") as f:
+            if f.read() == zf.read(PLUGIN_FILES[0]):
+                return "gleich"
+    except Exception:
+        pass
     d = _plugin_dir()
     stamp = datetime.now().strftime("%Y%m%d%H%M%S")
     staged = os.path.join(os.path.expanduser("~/auviso-link"), "plugin_neu")
@@ -15691,13 +15697,13 @@ def update_run(force=False, install=True):
     if plugin_installed() and want:
         _cleanup_old_plugin_files()
         have = st.get("plugin_hash", "")
-        if not have:
-            st["plugin_hash"] = want      # frisch von Hand installiert: als aktuell übernehmen
-        elif have != want and install:
+        if have != want and install:
             try:
                 got = _install_plugin(_http_get(UPDATE_PLUGIN_ZIP, timeout=UPDATE_TIMEOUT * 10), want)
-                if got and got != want:
-                    res["plugin"] = "wartet"   # GitHub baut noch – beim nächsten Check
+                if got == "gleich":
+                    st["plugin_hash"] = want      # installierte Datei ist schon die aktuelle
+                elif got and got != want:
+                    res["plugin"] = "wartet"      # GitHub baut noch – beim nächsten Check
                 else:
                     st["plugin_hash"] = want
                     res["plugin"] = "installiert"
