@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.13.0"
+VERSION = "4.14.0"
 
 
 UNIVERSE_SIZE = 512
@@ -15267,6 +15267,84 @@ def _truss_series(h):
     return " ".join(x for x in (m, se) if x)
 
 
+_LINK_CALC_CACHE = {}
+
+
+def _link_cached(key, secs, fn):
+    import time
+    c = _LINK_CALC_CACHE.get(key)
+    if c and time.time() - c[0] < secs:
+        return c[1]
+    try:
+        v = fn()
+    except Exception:
+        v = None
+    _LINK_CALC_CACHE[key] = (time.time(), v)
+    return v
+
+
+def link_rig_loads():
+    """Richtwert-Last pro Motor wie im Rigging-Lastcheck (ohne Dialog): {uid: [last_kg, kapazität_kg]}."""
+    import math
+    hs = collect_hoists()
+    if not hs:
+        return {}
+    conv = units_per_meter() or 1.0
+    pts = [bbox_center(h) for h in hs]
+    loads = [0.0] * len(hs)
+    for h in all_fixtures():
+        w = to_float(get_field(h, "weight"), 0.0)
+        if w:
+            _share_to_hoists(bbox_center(h), pts, w, loads, conv)
+    for h in collect_record_objects(BOX_RECORD):
+        _share_to_hoists(bbox_center(h), pts, BOX_KG_DEFAULT, loads, conv)
+    for a, b, _z in truss_segments():
+        L = math.hypot(b[0] - a[0], b[1] - a[1]) / conv
+        n = max(1, int(L / 0.5))
+        for i in range(n):
+            t = (i + 0.5) / n
+            _share_to_hoists((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t), pts, TRUSS_KG_PER_M * L / n,
+                             loads, conv)
+    return {_link_uid(h): [round(kg, 1), _hoist_capacity_kg(h) or 0] for h, kg in zip(hs, loads)}
+
+
+def link_power_balance():
+    """Phasenlast in A (230 V) pro Box und pro Stromverteiler, wie 'Strom prüfen' (ohne Dialog)."""
+    v = DEFAULT_VOLTAGE
+    box_phase = {}
+    for h in all_fixtures():
+        box = str(get_field(h, "soca_box") or "").strip()
+        plug = str(get_field(h, "soca_plug") or "").strip()
+        ph = soca_phase(plug) if box and plug else ""
+        if ph:
+            box_phase.setdefault(box, {"L1": 0.0, "L2": 0.0, "L3": 0.0})[ph] += fixture_watts(h) / v
+    for h in collect_record_objects(FESTOON_RECORD):
+        lk = get_custom_field(h, FESTOON_RECORD, "ID", "")
+        box_phase.setdefault(lk, {"L1": 0.0, "L2": 0.0, "L3": 0.0})["L1"] += \
+            to_float(get_custom_field(h, FESTOON_RECORD, "Leistung W", "0"), 0.0) / v
+    dist = {}
+    for p in collect_record_objects(CABLE_PATH_RECORD):
+        if get_custom_field(p, CABLE_PATH_RECORD, "Art", "") != PATH_KIND_FEED:
+            continue
+        target = get_custom_field(p, CABLE_PATH_RECORD, "Nach", "").split(" ")[0]
+        src = get_custom_field(p, CABLE_PATH_RECORD, "Von", "").split(" ")[0]
+        ph = box_phase.get(target)
+        if ph:
+            d = dist.setdefault(src, {"L1": 0.0, "L2": 0.0, "L3": 0.0, "boxes": []})
+            for k in ("L1", "L2", "L3"):
+                d[k] += ph[k]
+            d["boxes"].append(target)
+    caps = {}
+    for h in collect_record_objects(POWER_DISTRIBUTOR_RECORD):
+        did = get_custom_field(h, POWER_DISTRIBUTOR_RECORD, "ID", "")
+        feed = get_custom_field(h, POWER_DISTRIBUTOR_RECORD, "Feed", "")
+        caps[did] = _amps_of_type(feed.replace("Powerlock", "Powerlock 400A") if "400" not in feed else feed) or 0
+    r = lambda d: {k: (round(x, 1) if isinstance(x, float) else x) for k, x in d.items()}
+    return {"voltage": v, "boxes": {k: r(x) for k, x in box_phase.items()},
+            "dists": {k: dict(r(x), cap=caps.get(k, 0)) for k, x in dist.items()},
+            "dist_caps": caps}
+
+
 _LINK_PROJECT_CACHE = {"t": 0.0, "v": None}
 
 
@@ -15400,7 +15478,12 @@ def link_snapshot():
         hoists.append({"uid": _link_uid(h), "id": v.get("id") or safe_object_name(h) or "Motor", "type": v.get("type", ""),
                        "capacity": v.get("cap", ""), "height": v.get("height", ""),
                        "position": v.get("pos") or object_layer_name(h)})
+    loads = _link_cached("rig", 5, link_rig_loads) or {}
+    for hd in hoists:
+        if hd["uid"] in loads:
+            hd["load"], hd["cap_kg"] = loads[hd["uid"]]
     out["hoists"] = hoists
+    out["power_balance"] = _link_cached("power", 5, link_power_balance) or {}
     trusses = []
     for h in collect_trusses():
         try:
@@ -15504,6 +15587,9 @@ def _link_cmd_set_record(cmd):
     return {"ok": True, "changed": [cmd.get("uid")], "message": "gespeichert"}
 
 
+LINK_SELECT_VIEW_M = 12.0   # "In VW zeigen" aus der App: Ausschnitt mindestens so breit (m)
+
+
 def _link_cmd_select(cmd):
     hs = [h for h in (_link_find(str(u)) for u in cmd.get("uids", [])) if h]
     try:
@@ -15515,11 +15601,27 @@ def _link_cmd_select(cmd):
             vs.SetSelect(h)
         except:
             pass
-    if hs and cmd.get("zoom", True):
+    zoom = cmd.get("zoom", True)
+    if hs and zoom:
         try:
             vs.DoMenuTextByName("Fit To Objects", 0)
         except:
             pass
+        if zoom == "near":
+            # Nicht so nah ran: Ausschnitt auf mindestens LINK_SELECT_VIEW_M Meter vergrössern (Mitte bleibt)
+            try:
+                conv = units_per_meter() or 1.0
+                xs, ys = [], []
+                for h in hs:
+                    (x1, y1), (x2, y2) = vs.GetBBox(h)
+                    xs += [x1, x2]
+                    ys += [y1, y2]
+                size = max(max(xs) - min(xs), max(ys) - min(ys), 0.01) / conv
+                factor = min(60.0, max(1.0, LINK_SELECT_VIEW_M / size))
+                if factor > 1.05:
+                    vs.SetZoom(vs.GetZoom() / factor)
+            except:
+                pass
     try:
         vs.ReDrawAll()
     except:
