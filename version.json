@@ -1,9 +1,9 @@
 {
- "version": "4.12.0",
- "date": "2026-12-07 20:58",
+ "version": "4.13.0",
+ "date": "2026-12-08 07:57",
  "notes": [
-  "Projektdaten aus den Planköpfen gehen an die auviso App (für PDF- und Excel-Exporte)",
-  "auviso App: neues Design im auviso-Look, Export PDF / Excel"
+  "Übersicht der App: Inventar pro Gewerk (Audio, Video, Rigging … aus Klassen und Symbolnamen)",
+  "Traversen mit Trusssystem, Serie und Trimhöhe für die App"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "0a68a5079e995674"
