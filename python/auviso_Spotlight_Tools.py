@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.12.0"
+VERSION = "4.13.0"
 
 
 UNIVERSE_SIZE = 512
@@ -15226,6 +15226,47 @@ def _link_rec(h, rec, fields):
     return {f: str(get_custom_field(h, rec, f, "") or "") for f in fields}
 
 
+def _truss_field(h, names):
+    try:
+        fields = all_object_record_fields(h)
+    except Exception:
+        fields = []
+    for want in names:
+        for rec, field, value in fields:
+            if str(field).strip().lower() == want.lower():
+                v = str(value or "").strip()
+                if v:
+                    return v
+    return ""
+
+
+def _truss_system_name(h):
+    """Name des Trusssystems: Feld am Stück (Truss System / System Name) oder Name des Containers
+    (Truss System bzw. Hanging Position), in dem das Stück liegt."""
+    v = _truss_field(h, ("Truss System", "System Name", "System", "Truss System Name"))
+    if v:
+        return v
+    try:
+        p = vs.GetParent(h)
+        if p and vs.GetTypeN(p) not in (31, 0):
+            n = str(vs.GetName(p) or "").strip()
+            if not n:
+                n = _truss_field(p, ("Name", "Position Name", "Truss System"))
+            return n
+    except Exception:
+        pass
+    return ""
+
+
+def _truss_series(h):
+    """Hersteller und Serie / Querschnitt, z. B. 'Eurotruss FD34'."""
+    m = _truss_field(h, ("Manufacturer", "Hersteller"))
+    se = _truss_field(h, ("Truss Series", "Series", "Serie", "Cross Section", "Truss Cross Section", "Truss Type"))
+    if m and se and se.lower().startswith(m.lower()):
+        return se
+    return " ".join(x for x in (m, se) if x)
+
+
 _LINK_PROJECT_CACHE = {"t": 0.0, "v": None}
 
 
@@ -15256,6 +15297,73 @@ def link_project_info():
         pass
     _LINK_PROJECT_CACHE.update(t=time.time(), v=info)
     return info
+
+
+_LINK_INV_CACHE = {"t": 0.0, "v": None}
+INV_KEYWORDS = (("Audio", ("speaker", "lautsprecher", "sub", "d&b", "l-acoustics", "kara", "ksl", "gsl", "meyer",
+                           "nexo", "monitor wedge", "wedge", "line array", "mic", "mikro", "di-box", "di box")),
+                ("Video", ("screen", "leinwand", "led", "projector", "projektor", "beamer", "display", "tv ",
+                           "camera", "kamera", "monitor")),
+                ("Rigging", ("hoist", "motor", "kettenzug", "ground support", "base plate", "bodenplatte",
+                             "bridle", "steel", "shackle", "schäkel", "clamp")))
+
+
+def _inv_gewerk(cls, name):
+    """Gewerk aus der auviso-Klasse (.20_Licht …), sonst aus dem Namen. None = Beschriftung (nicht zählen)."""
+    for g, (obj, lab) in GEWERK_CLASS_TREE.items():
+        if cls == lab or cls.startswith(lab + CLASS_SEP):
+            return None
+        if cls == obj or cls.startswith(obj + CLASS_SEP):
+            return g
+    low = " " + name.lower() + " "
+    for g, words in INV_KEYWORDS:
+        if any(w in low for w in words):
+            return g
+    return "Ohne Gewerk"
+
+
+def link_inventory():
+    """Alle Symbole und Plug-in-Objekte auf Konstruktionsebenen, gezählt pro Gewerk (Übersicht der App).
+    Scheinwerfer, Motoren, Traversen und auviso-Boxen fehlen hier: die liefert der Stand schon einzeln."""
+    import time
+    if _LINK_INV_CACHE["v"] is not None and time.time() - _LINK_INV_CACHE["t"] < 5:
+        return _LINK_INV_CACHE["v"]
+    counts = {}
+
+    def cb(h):
+        try:
+            t = vs.GetTypeN(h)
+            if t not in (15, 86) or not _layer_is_design(h):
+                return
+            if t == 86:
+                name = pio_name(h) or "Plug-in-Objekt"
+                if name in (TITLEBLOCK_PIO_RECORD,) or is_lighting_device(h) or is_hoist_object(h) or looks_like_truss(h):
+                    return
+            else:
+                name = str(vs.GetSymName(h) or "(ohne Name)")
+                if looks_like_truss(h) or is_hoist_object(h):
+                    return
+            if has_record(h, BOX_RECORD) or has_record(h, MOTOR_PLUGBOX_RECORD):
+                return
+            g = _inv_gewerk(str(vs.GetClass(h) or ""), name)
+            if g is None:
+                return
+            key = (g, name)
+            counts[key] = counts.get(key, 0) + 1
+        except Exception:
+            pass
+    try:
+        vs.ForEachObject(cb, "ALL")
+    except Exception:
+        pass
+    out = {}
+    for (g, name), n in counts.items():
+        out.setdefault(g, []).append([name, n])
+    for g in out:
+        out[g].sort(key=lambda x: (-x[1], x[0].lower()))
+        out[g] = out[g][:60]
+    _LINK_INV_CACHE.update(t=time.time(), v=out)
+    return out
 
 
 def link_snapshot():
@@ -15304,13 +15412,20 @@ def link_snapshot():
             kg = truss_self_weight(h)[0]
         except:
             kg = 0.0
+        try:
+            trim, src = truss_height_info(h)
+            trim = round(float(trim) / conv, 2)
+        except Exception:
+            trim, src = 0.0, ""
         trusses.append({"uid": _link_uid(h), "type": truss_inventory_key(h), "length": round(L, 2), "kg": round(kg, 1),
-                        "position": truss_position_name(h)})
+                        "position": truss_position_name(h), "system": _truss_system_name(h),
+                        "series": _truss_series(h), "trim": trim, "trim_src": src, "layer": object_layer_name(h)})
     out["trusses"] = trusses
     out["tools"] = [{"tab": t[0], "section": t[1], "label": t[2], "func": t[3], "hint": t[4], "help": t[5]} for t in TOOLS]
     out["tabs"] = [{"key": k, "label": l, "intro": i} for k, l, i in TABS]
     out["cable_types"] = sorted(CABLE_STOCK)
     out["project"] = link_project_info()
+    out["inventory"] = link_inventory()
     return out
 
 
