@@ -1,9 +1,9 @@
 {
- "version": "4.13.0",
- "date": "2026-12-08 07:57",
+ "version": "4.14.0",
+ "date": "2026-12-08 08:07",
  "notes": [
-  "Übersicht der App: Inventar pro Gewerk (Audio, Video, Rigging … aus Klassen und Symbolnamen)",
-  "Traversen mit Trusssystem, Serie und Trimhöhe für die App"
+  "Motorlasten (Richtwert) und Phasenbilanz pro Verteiler für die App",
+  "'Zeigen' aus der App zoomt nicht mehr so nah ran (mind. 12 m Ausschnitt)"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "0a68a5079e995674"
