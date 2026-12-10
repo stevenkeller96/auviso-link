@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.15.2"
+VERSION = "4.15.3"
 
 
 UNIVERSE_SIZE = 512
@@ -15756,8 +15756,18 @@ def _link_cmd_run_tool(cmd):
     return {"ok": True, "message": "{} ausgeführt".format(name)}
 
 
+def _link_cmd_update(cmd):
+    """App: 'Jetzt aktualisieren' – Skript und Plug-in von GitHub holen, ohne Dialog."""
+    _update_state_save(dict(_update_state(), last_check=0))
+    res = update_run()
+    msg = _update_message(res) or "Schon aktuell (v{}).".format(VERSION)
+    return {"ok": bool(res.get("ok")), "message": msg.replace("\n", " · "), "latest": res.get("latest", ""),
+            "script_to": res.get("script_to", ""), "plugin": res.get("plugin", "")}
+
+
 LINK_COMMANDS = {
     "ping": lambda c: {"ok": True, "message": "pong"},
+    "update": _link_cmd_update,
     "snapshot": lambda c: {"ok": True, "message": "Stand gesendet"},
     "set_fields": _link_cmd_set_fields,
     "set_record": _link_cmd_set_record,
