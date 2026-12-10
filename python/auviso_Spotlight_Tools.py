@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.15.1"
+VERSION = "4.15.2"
 
 
 UNIVERSE_SIZE = 512
@@ -13346,34 +13346,62 @@ def _tb_fit_to_sheet(tb, fmt):
     return done
 
 
-def _tb_apply_style(tb, search):
-    """Plankopf-Stil setzen: erster Plug-in-Stil, dessen Name den Suchbegriff enthält (z. B. 'Rigging')."""
-    if not search:
-        return ""
-    want = search.lower()
-    try:
-        if want in str(vs.GetPluginStyle(tb) or "").lower():
-            return str(vs.GetPluginStyle(tb))
-    except Exception:
-        pass
-    cands = []
+TB_LANDSCAPE_WORDS = ("quer", "landscape", "horizontal")
+TB_PORTRAIT_WORDS = ("hoch", "portrait", "vertical", "vertikal")
+
+
+def _tb_style_candidates():
+    """Namen aller Plankopf-Stile: aus dem Zubehör (Symbole/Stile) und von vorhandenen Planköpfen."""
+    names = []
     for t in all_title_block_borders():
         try:
             st = str(vs.GetPluginStyle(t) or "")
-            if st and want in st.lower() and st not in cands:
-                cands.append(st)
+            if st and st not in names:
+                names.append(st)
         except Exception:
             pass
-    try:
-        lst, n = vs.BuildResourceList(16, 0, "")
-        for i in range(1, n + 1):
-            nm = str(vs.GetNameFromResourceList(lst, i) or "")
-            if want in nm.lower() and nm not in cands:
-                cands.append(nm)
-    except Exception:
-        pass
-    for st in cands:
+    for rtype in (16, 0):
         try:
+            lst, n = vs.BuildResourceList(rtype, 0, "")
+            for i in range(1, n + 1):
+                nm = str(vs.GetNameFromResourceList(lst, i) or "")
+                if nm and nm not in names:
+                    names.append(nm)
+        except Exception:
+            pass
+    return names
+
+
+def _tb_style_score(name, fmt, landscape, term):
+    """Passt der Stilname zu Format und Ausrichtung? None = passt nicht."""
+    low = " " + name.lower().replace("-", " ") + " "
+    if not re.search(r"(^|[^a-z0-9])" + fmt.lower() + r"([^0-9]|$)", low):
+        return None
+    land = any(w in low for w in TB_LANDSCAPE_WORDS)
+    port = any(w in low for w in TB_PORTRAIT_WORDS)
+    if (landscape and port and not land) or (not landscape and land and not port):
+        return None
+    score = 10 + (3 if (land if landscape else port) else 0)
+    if term and term.lower() in low:
+        score += 5
+    return score - len(name) / 100.0
+
+
+def _tb_apply_style(tb, search, fmt=None, landscape=True):
+    """Plankopf-Stil wählen. Mit Papierformat: der Stil, dessen Name Format (z. B. 'A3') und Ausrichtung
+    (quer/hoch) enthält – bevorzugt einer, der zusätzlich den Suchbegriff (z. B. 'Rigging') enthält.
+    Ohne Format: erster Stil, dessen Name den Suchbegriff enthält."""
+    cands = _tb_style_candidates()
+    order = []
+    if fmt:
+        scored = [(sc, nm) for nm in cands for sc in [_tb_style_score(nm, fmt, landscape, search)] if sc is not None]
+        order = [nm for sc, nm in sorted(scored, reverse=True)]
+    elif search:
+        order = [nm for nm in cands if search.lower() in nm.lower()]
+    for st in order:
+        try:
+            if str(vs.GetPluginStyle(tb) or "") == st:
+                return st
             if vs.SetPluginStyle(tb, st):
                 vs.ResetObject(tb)
                 return st
@@ -13397,7 +13425,7 @@ def _place_title_block(sheet, number, title, template_tb, fmt=None, style=None):
     if tb:
         _pm_set(tb, TITLEBLOCK_SHEET_RECORD, TITLEBLOCK_SHEET_FIELDS["sheet_number"], number)
         _pm_set(tb, TITLEBLOCK_SHEET_RECORD, TITLEBLOCK_SHEET_FIELDS["sheet_title"], title)
-        _TB_LAST["style"] = _tb_apply_style(tb, style) if style else ""
+        _TB_LAST["style"] = _tb_apply_style(tb, style, fmt) if (style or fmt) else ""
         _TB_LAST["fit"] = _tb_fit_to_sheet(tb, fmt) if fmt else []
         try:
             vs.ResetObject(tb)
@@ -13525,6 +13553,8 @@ def auto_layout_generator():
                 st += "; Papierformat bitte prüfen"
             if not tb:
                 st += "; kein Plankopf"
+            else:
+                st += "; Plankopf: " + (_TB_LAST["style"] or "Vorlage")
         except Exception as e:
             st = "Fehler: {}".format(e)
         report.append([number, title, fmt, "1:{}".format(scale), st])
@@ -16329,7 +16359,8 @@ def motor_layout_generator():
     allbox = _bbox_union([r["h"] for r in rows] + list(collect_trusses()))
     ext = ((allbox[2] - allbox[0]) / conv, (allbox[3] - allbox[1]) / conv) if allbox else (10, 10)
     fmt0 = "A2" if _motor_fit_scale(ext, "A2", 50) and _motor_fit_scale(ext, "A2", 50) <= 100 else "A1"
-    lines = ["# Plankopf-Stil: Name oder Teil davon (leer = Stil der Vorlage behalten)",
+    lines = ["# Plankopf: Stil wird pro Plan nach Format und Ausrichtung gewählt (Name enthält z. B. 'A3' und 'quer');",
+             "# bei mehreren passenden gewinnt der mit diesem Begriff im Namen (leer lassen = egal):",
              "Plankopf-Stil ; Rigging",
              "# Plan-Nr. ; Titel ; Format (A0-A3) ; Massstab (auto oder 1:50) ; Inhalt (Alle / Position X)"]
     lines.append(" ; ".join(["{}.00".format(MOTOR_SHEET_PREFIX), "Motorenplan Übersicht", fmt0, "auto", "Alle"]))
@@ -16401,8 +16432,7 @@ def motor_layout_generator():
             if not tb:
                 st += "; kein Plankopf"
             else:
-                if style and not _TB_LAST["style"]:
-                    st += "; Plankopf-Stil '{}' nicht gefunden".format(style)
+                st += "; Plankopf: " + (_TB_LAST["style"] or "kein Stil für {} quer gefunden – Vorlage behalten".format(fmt))
                 if not _TB_LAST["fit"]:
                     st += "; Plankopf-Grösse bitte prüfen"
         except Exception as ex:
