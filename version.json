@@ -1,8 +1,8 @@
 {
- "version": "4.15.2",
- "date": "2026-12-10 08:59",
+ "version": "4.15.3",
+ "date": "2026-12-10 13:26",
  "notes": [
-  "Plankopf-Stil wird pro Plan nach Papierformat und Ausrichtung gewählt (Name mit z. B. 'A3' und 'quer'), bevorzugt mit 'Rigging' im Namen"
+  "Die auviso VWX Link App zeigt an, wenn ein Update verfügbar ist, und installiert es auf Knopfdruck"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "0a68a5079e995674"
