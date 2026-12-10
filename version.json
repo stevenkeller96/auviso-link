@@ -1,9 +1,8 @@
 {
- "version": "4.15.1",
- "date": "2026-12-10 08:50",
+ "version": "4.15.2",
+ "date": "2026-12-10 08:59",
  "notes": [
-  "Plankopf wird aufs Papierformat der Planebene gestellt und mittig gesetzt (Auto Layout und Motoren-Layouts)",
-  "Motoren-Layouts verwenden den Plankopf-Stil 'Rigging' (im Dialog änderbar)"
+  "Plankopf-Stil wird pro Plan nach Papierformat und Ausrichtung gewählt (Name mit z. B. 'A3' und 'quer'), bevorzugt mit 'Rigging' im Namen"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "0a68a5079e995674"
