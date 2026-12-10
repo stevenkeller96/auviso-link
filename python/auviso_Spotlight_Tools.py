@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.15.0"
+VERSION = "4.15.1"
 
 
 UNIVERSE_SIZE = 512
@@ -13304,7 +13304,85 @@ def _sheet_children(sheet):
     return out
 
 
-def _place_title_block(sheet, number, title, template_tb):
+def _tb_param_names(tb):
+    try:
+        rec = vs.GetParametricRecord(tb)
+        return [str(vs.GetFldName(rec, i)) for i in range(1, vs.NumFields(rec) + 1)]
+    except Exception:
+        return []
+
+
+def _tb_fit_to_sheet(tb, fmt):
+    """Plankopf (Title Block Border) auf das Papierformat der Planebene stellen und mittig setzen.
+    Die Parameternamen unterscheiden sich je nach Version/Sprache – sie werden am Objekt gesucht."""
+    done = []
+    names = _tb_param_names(tb)
+    for nm in names:
+        low = nm.lower().replace(" ", "")
+        try:
+            cur = str(vs.GetRField(tb, TITLEBLOCK_PIO_RECORD, nm) or "")
+        except Exception:
+            cur = ""
+        if ("use" in low or "fit" in low) and ("page" in low or "sheet" in low or "layer" in low) and "size" in low:
+            vs.SetRField(tb, TITLEBLOCK_PIO_RECORD, nm, "True")
+            done.append(nm + "=True")
+        elif ("size" in low or "format" in low or "grösse" in low) and not any(
+                k in low for k in ("text", "font", "title", "symbol", "custom", "use", "fit")):
+            m = re.search(r"\bA[0-4]\b", cur)
+            val = (cur[:m.start()] + fmt + cur[m.end():]) if m else ("ISO " + fmt if cur.upper().startswith("ISO") else fmt)
+            vs.SetRField(tb, TITLEBLOCK_PIO_RECORD, nm, val)
+            done.append("{}={}".format(nm, val))
+        elif "orient" in low:
+            val = "Querformat" if cur in ("Hochformat", "Querformat") else "Landscape"
+            if cur and cur != val:
+                vs.SetRField(tb, TITLEBLOCK_PIO_RECORD, nm, val)
+                done.append("{}={}".format(nm, val))
+    try:
+        vs.ResetObject(tb)
+        (x1, y1), (x2, y2) = vs.GetBBox(tb)                 # Blattmitte = 0/0
+        vs.HMove(tb, -(x1 + x2) / 2.0, -(y1 + y2) / 2.0)
+    except Exception:
+        pass
+    return done
+
+
+def _tb_apply_style(tb, search):
+    """Plankopf-Stil setzen: erster Plug-in-Stil, dessen Name den Suchbegriff enthält (z. B. 'Rigging')."""
+    if not search:
+        return ""
+    want = search.lower()
+    try:
+        if want in str(vs.GetPluginStyle(tb) or "").lower():
+            return str(vs.GetPluginStyle(tb))
+    except Exception:
+        pass
+    cands = []
+    for t in all_title_block_borders():
+        try:
+            st = str(vs.GetPluginStyle(t) or "")
+            if st and want in st.lower() and st not in cands:
+                cands.append(st)
+        except Exception:
+            pass
+    try:
+        lst, n = vs.BuildResourceList(16, 0, "")
+        for i in range(1, n + 1):
+            nm = str(vs.GetNameFromResourceList(lst, i) or "")
+            if want in nm.lower() and nm not in cands:
+                cands.append(nm)
+    except Exception:
+        pass
+    for st in cands:
+        try:
+            if vs.SetPluginStyle(tb, st):
+                vs.ResetObject(tb)
+                return st
+        except Exception:
+            pass
+    return ""
+
+
+def _place_title_block(sheet, number, title, template_tb, fmt=None, style=None):
     tbs = [h for h in _sheet_children(sheet) if is_title_block_border(h)]
     tb = tbs[0] if tbs else None
     if not tb:
@@ -13319,11 +13397,16 @@ def _place_title_block(sheet, number, title, template_tb):
     if tb:
         _pm_set(tb, TITLEBLOCK_SHEET_RECORD, TITLEBLOCK_SHEET_FIELDS["sheet_number"], number)
         _pm_set(tb, TITLEBLOCK_SHEET_RECORD, TITLEBLOCK_SHEET_FIELDS["sheet_title"], title)
+        _TB_LAST["style"] = _tb_apply_style(tb, style) if style else ""
+        _TB_LAST["fit"] = _tb_fit_to_sheet(tb, fmt) if fmt else []
         try:
             vs.ResetObject(tb)
         except:
             pass
     return tb
+
+
+_TB_LAST = {"style": "", "fit": []}
 
 
 def _make_viewport(sheet, box, scale, fmt, trade):
@@ -13430,7 +13513,7 @@ def auto_layout_generator():
             sheet = _get_or_make_sheet(number, title)
             page_ok = _set_sheet_page(sheet, fmt)
             page_ok_all = page_ok_all and page_ok
-            tb = _place_title_block(sheet, number, title, template_tb)
+            tb = _place_title_block(sheet, number, title, template_tb, fmt, trade)
             if tb and not template_tb:
                 template_tb = tb
             vp, note = _make_viewport(sheet, box, scale, fmt, trade)
@@ -16246,7 +16329,9 @@ def motor_layout_generator():
     allbox = _bbox_union([r["h"] for r in rows] + list(collect_trusses()))
     ext = ((allbox[2] - allbox[0]) / conv, (allbox[3] - allbox[1]) / conv) if allbox else (10, 10)
     fmt0 = "A2" if _motor_fit_scale(ext, "A2", 50) and _motor_fit_scale(ext, "A2", 50) <= 100 else "A1"
-    lines = ["# Plan-Nr. ; Titel ; Format (A0-A3) ; Massstab (auto oder 1:50) ; Inhalt (Alle / Position X)"]
+    lines = ["# Plankopf-Stil: Name oder Teil davon (leer = Stil der Vorlage behalten)",
+             "Plankopf-Stil ; Rigging",
+             "# Plan-Nr. ; Titel ; Format (A0-A3) ; Massstab (auto oder 1:50) ; Inhalt (Alle / Position X)"]
     lines.append(" ; ".join(["{}.00".format(MOTOR_SHEET_PREFIX), "Motorenplan Übersicht", fmt0, "auto", "Alle"]))
     for i, p in enumerate(by_pos, 1):
         lines.append(" ; ".join(["{}.{:02d}".format(MOTOR_SHEET_PREFIX, i), "Motoren " + p, "A3", "auto",
@@ -16260,15 +16345,20 @@ def motor_layout_generator():
     if text is None:
         return
     ensure_record_format(LAYOUT_RECORD, [("Inhalt", "")])
+    style = "Rigging"
+    for ln in text.splitlines():
+        if ln.strip().lower().startswith("plankopf-stil"):
+            style = ln.split(";", 1)[1].strip() if ";" in ln else ""
     tbs = all_title_block_borders()
-    template_tb = tbs[0] if tbs else None
+    rig = [t for t in tbs if style and style.lower() in str(vs.GetPluginStyle(t) or "").lower()]
+    template_tb = (rig or tbs or [None])[0]
     try:
         prev = vs.GetLName(vs.ActLayer())
     except Exception:
         prev = ""
     report = []
     for number, title, fmt, scale_txt, content in (p[:5] for p in _split_lines(text, 5)):
-        if not number:
+        if not number or number.lower().startswith("plankopf"):
             continue
         fmt = (fmt or "A3").upper().replace(" ", "")
         fmt = fmt if fmt in PAPER_MM else "A3"
@@ -16294,7 +16384,7 @@ def motor_layout_generator():
         try:
             sheet = _get_or_make_sheet(number, title)
             page_ok = _set_sheet_page(sheet, fmt)
-            tb = _place_title_block(sheet, number, title, template_tb)
+            tb = _place_title_block(sheet, number, title, template_tb, fmt, style)
             if tb and not template_tb:
                 template_tb = tb
             vp, note = _motor_viewport(sheet, box, scale, fmt)
@@ -16310,6 +16400,11 @@ def motor_layout_generator():
                 st += "; Papierformat prüfen"
             if not tb:
                 st += "; kein Plankopf"
+            else:
+                if style and not _TB_LAST["style"]:
+                    st += "; Plankopf-Stil '{}' nicht gefunden".format(style)
+                if not _TB_LAST["fit"]:
+                    st += "; Plankopf-Grösse bitte prüfen"
         except Exception as ex:
             st = "Fehler: {}".format(ex)
         report.append([number, title, fmt, "1:{}".format(scale), st])

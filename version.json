@@ -1,8 +1,9 @@
 {
- "version": "4.15.0",
- "date": "2026-12-10 08:43",
+ "version": "4.15.1",
+ "date": "2026-12-10 08:50",
  "notes": [
-  "Neu: Motoren-Layouts (Befehl 608) – Planebenen mit Motorenplan, Legende und Motorentabelle"
+  "Plankopf wird aufs Papierformat der Planebene gestellt und mittig gesetzt (Auto Layout und Motoren-Layouts)",
+  "Motoren-Layouts verwenden den Plankopf-Stil 'Rigging' (im Dialog änderbar)"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "0a68a5079e995674"
