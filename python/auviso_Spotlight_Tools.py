@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.14.0"
+VERSION = "4.15.0"
 
 
 UNIVERSE_SIZE = 512
@@ -16107,6 +16107,225 @@ def auviso_update():
 
 
 # ===========================================================================
+# v4.15: Motoren-Layouts – Planebenen mit Motorenplan, Legende und Motorentabelle
+# ===========================================================================
+MOTOR_SHEET_RESERVE_MM = {"A0": 230.0, "A1": 210.0, "A2": 190.0, "A3": 150.0}   # rechte Spalte für Tabellen
+MOTOR_SHEET_PREFIX = "10"
+
+
+def _motor_drawable_mm(fmt):
+    w, h = PAPER_MM[fmt]
+    return max(w - 2 * LAYOUT_MARGIN_MM - MOTOR_SHEET_RESERVE_MM.get(fmt, 190.0), 10.0), max(h - 2 * LAYOUT_MARGIN_MM, 10.0)
+
+
+def _motor_fit_scale(ext_m, fmt, min_scale=20):
+    dw, dh = _motor_drawable_mm(fmt)
+    for s in [x for x in LAYOUT_SCALES if x >= min_scale]:
+        if ext_m[0] * 1000.0 / s <= dw and ext_m[1] * 1000.0 / s <= dh:
+            return s
+    return None
+
+
+def _motor_rows():
+    """Alle Motoren mit ID, Position, Typ, Nennlast, Richtwert-Last, Höhe, Motorbox und Kabel."""
+    loads = {}
+    try:
+        loads = link_rig_loads() or {}
+    except Exception:
+        pass
+    feed = {}                                            # Motor-ID -> (Box, Kabel) aus den Motorkabeln
+    for p in collect_record_objects(CABLE_PATH_RECORD):
+        nach = get_custom_field(p, CABLE_PATH_RECORD, "Nach", "").split(" ")[0]
+        if nach:
+            st = get_custom_field(p, CABLE_PATH_RECORD, "Stücke", "")
+            feed[nach] = (get_custom_field(p, CABLE_PATH_RECORD, "Von", "").split(" ")[0],
+                          (get_custom_field(p, CABLE_PATH_RECORD, "Kabeltyp", "") + (" " + st + " m" if st else "")).strip())
+    out = []
+    for h in collect_hoists():
+        v = _hoist_vals(h)
+        mid = v.get("id") or safe_object_name(h) or "Motor"
+        load, cap = loads.get(_link_uid(h), [None, _hoist_capacity_kg(h) or 0])
+        cap = cap or to_float(v.get("cap"), 0.0)
+        box, cab = feed.get(mid, ("", ""))
+        out.append({"h": h, "id": mid, "pos": v.get("pos") or object_layer_name(h), "type": v.get("type", ""),
+                    "cap": cap, "load": load, "height": v.get("height", ""), "box": box, "cable": cab})
+    natk = lambda t: [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", str(t))]
+    out.sort(key=lambda r: (natk(r["pos"]), natk(r["id"])))
+    return out
+
+
+def _motor_table(rows):
+    head = ["Motor-ID", "Position", "Typ", "Nennlast kg", "Last kg*", "%", "Höhe", "Motorbox", "Kabel"]
+    body = []
+    for r in rows:
+        pct = "{:.0f}".format(100.0 * r["load"] / r["cap"]) if r["load"] is not None and r["cap"] else ""
+        flag = " !" if pct and float(pct) > 100 else ""
+        body.append([r["id"], r["pos"], r["type"], "{:g}".format(r["cap"]) if r["cap"] else "",
+                     "{:.0f}".format(r["load"]) if r["load"] is not None else "", pct + flag, str(r["height"]),
+                     r["box"], r["cable"]])
+    return head, body
+
+
+def _motor_legend(rows):
+    by = {}
+    for r in rows:
+        e = by.setdefault(r["type"] or "(ohne Typ)", [0, r["cap"], 0.0])
+        e[0] += 1
+        e[2] += r["load"] or 0.0
+    body = [[t, str(n), "{:g}".format(c) if c else "", "{:.0f}".format(l)] for t, (n, c, l) in sorted(by.items())]
+    total_cap = sum(r["cap"] or 0 for r in rows)
+    total_load = sum(r["load"] or 0 for r in rows)
+    over = sum(1 for r in rows if r["load"] and r["cap"] and r["load"] > r["cap"])
+    body.append(["Total", str(len(rows)), "{:g}".format(total_cap), "{:.0f}".format(total_load)])
+    note = "* Last = Richtwert aus Geräten, Boxen und Traversen ({:g} kg/m) – ersetzt keine Statik / Braceworks.".format(
+        TRUSS_KG_PER_M) + ("  ACHTUNG: {} Motoren über Nennlast.".format(over) if over else "")
+    return ["Motortyp", "Anzahl", "Nennlast kg", "Last kg*"], body, note
+
+
+def _place_ws_column(sheet, fmt, items):
+    """Arbeitsblätter als Bilder untereinander in die rechte Spalte der Planebene setzen."""
+    mm = (units_per_meter() or 1000.0) / 1000.0
+    pw, ph = PAPER_MM[fmt]
+    x = pw / 2.0 - LAYOUT_MARGIN_MM - MOTOR_SHEET_RESERVE_MM.get(fmt, 190.0) + 5.0
+    y = ph / 2.0 - LAYOUT_MARGIN_MM
+    placed = 0
+    for h in _sheet_children(sheet):                      # alte Tabellen-Bilder ersetzen
+        if has_record(h, LAYOUT_RECORD) and vs.GetTypeN(h) != 122:
+            try:
+                vs.DelObject(h)
+            except Exception:
+                pass
+    vs.Layer(vs.GetLName(sheet))
+    for name, headers, rows, title in items:
+        if not rows:
+            continue
+        ws = create_worksheet(name, headers, rows, title) or vs.GetObject(name)
+        if not ws:
+            continue
+        try:
+            img = vs.CreateWSImage(ws, (x * mm, y * mm))
+            if not img:
+                continue
+            attach_record(img, LAYOUT_RECORD)
+            (x1, y1), (x2, y2) = vs.GetBBox(img)
+            y = min(y1, y2) / mm - 8.0
+            placed += 1
+        except Exception:
+            pass
+    return placed
+
+
+def _motor_viewport(sheet, box, scale, fmt):
+    vp, note = _make_viewport(sheet, box, scale, fmt, "Rigging")
+    if vp:                                                 # in den Zeichenbereich links der Tabellen-Spalte
+        try:
+            mm = (units_per_meter() or 1000.0) / 1000.0
+            (x1, y1), (x2, y2) = vs.GetBBox(vp)
+            pw, ph = PAPER_MM[fmt]
+            dw, dh = _motor_drawable_mm(fmt)
+            cx = -pw / 2.0 + LAYOUT_MARGIN_MM + dw / 2.0
+            cy = ph / 2.0 - LAYOUT_MARGIN_MM - dh / 2.0
+            vs.HMove(vp, cx * mm - (x1 + x2) / 2.0, cy * mm - (y1 + y2) / 2.0)
+        except Exception:
+            pass
+    return vp, note
+
+
+def motor_layout_generator():
+    """Motoren-Layouts: Übersicht aller Motoren + ein Detailplan pro Position, je mit Motorenplan
+    (nur Rigging sichtbar), Legende der Motortypen und Motorentabelle (ID, Position, Typ, Nennlast,
+    Richtwert-Last, Höhe, Motorbox, Kabel). Plankopf wird von einer vorhandenen Planebene kopiert."""
+    rows = _motor_rows()
+    if not rows:
+        alert("Motoren-Layouts", "Keine Motoren im Plan gefunden.")
+        return
+    conv = units_per_meter() or 1.0
+    by_pos = {}
+    for r in rows:
+        by_pos.setdefault(r["pos"] or "(ohne Position)", []).append(r)
+    allbox = _bbox_union([r["h"] for r in rows] + list(collect_trusses()))
+    ext = ((allbox[2] - allbox[0]) / conv, (allbox[3] - allbox[1]) / conv) if allbox else (10, 10)
+    fmt0 = "A2" if _motor_fit_scale(ext, "A2", 50) and _motor_fit_scale(ext, "A2", 50) <= 100 else "A1"
+    lines = ["# Plan-Nr. ; Titel ; Format (A0-A3) ; Massstab (auto oder 1:50) ; Inhalt (Alle / Position X)"]
+    lines.append(" ; ".join(["{}.00".format(MOTOR_SHEET_PREFIX), "Motorenplan Übersicht", fmt0, "auto", "Alle"]))
+    for i, p in enumerate(by_pos, 1):
+        lines.append(" ; ".join(["{}.{:02d}".format(MOTOR_SHEET_PREFIX, i), "Motoren " + p, "A3", "auto",
+                                 "Position " + p]))
+    text = _ask_lines("Motoren-Layouts",
+                      "{} Motoren an {} Positionen. Vorschlag: Übersicht + ein Plan pro Position, je mit Motorenplan "
+                      "(nur Rigging sichtbar), Legende und Motorentabelle rechts. Zeilen löschen oder ändern."
+                      .format(len(rows), len(by_pos)),
+                      lines, "Bestehende Planebenen mit gleicher Nummer werden aktualisiert (Ansichtsbereich und "
+                             "Tabellen ersetzt, Plankopf bleibt).", "Pläne erstellen")
+    if text is None:
+        return
+    ensure_record_format(LAYOUT_RECORD, [("Inhalt", "")])
+    tbs = all_title_block_borders()
+    template_tb = tbs[0] if tbs else None
+    try:
+        prev = vs.GetLName(vs.ActLayer())
+    except Exception:
+        prev = ""
+    report = []
+    for number, title, fmt, scale_txt, content in (p[:5] for p in _split_lines(text, 5)):
+        if not number:
+            continue
+        fmt = (fmt or "A3").upper().replace(" ", "")
+        fmt = fmt if fmt in PAPER_MM else "A3"
+        content = (content or "Alle").strip()
+        sel = rows if not content.lower().startswith("position ") else by_pos.get(content[9:].strip(), [])
+        if not sel:
+            report.append([number, title, fmt, "", "keine Motoren – übersprungen"])
+            continue
+        pad = DETAIL_PADDING_M * conv
+        hs = [r["h"] for r in sel]
+        box = _bbox_union(hs)
+        if box and sel is not rows:
+            area = [box[0] - 3 * pad, box[1] - 3 * pad, box[2] + 3 * pad, box[3] + 3 * pad]
+            box = _bbox_union(hs + [t for t in collect_trusses() if _bbox_overlaps(t, area)]) or box
+        elif box:
+            box = allbox or box
+        box = [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad]
+        e = ((box[2] - box[0]) / conv, (box[3] - box[1]) / conv)
+        if scale_txt and scale_txt.lower() != "auto":
+            scale = to_int(scale_txt.split(":")[-1], 100)
+        else:
+            scale = _motor_fit_scale(e, fmt, 20 if sel is not rows else 50) or LAYOUT_SCALES[-1]
+        try:
+            sheet = _get_or_make_sheet(number, title)
+            page_ok = _set_sheet_page(sheet, fmt)
+            tb = _place_title_block(sheet, number, title, template_tb)
+            if tb and not template_tb:
+                template_tb = tb
+            vp, note = _motor_viewport(sheet, box, scale, fmt)
+            lh, lb, lnote = _motor_legend(sel)
+            th, tbody = _motor_table(sel)
+            n = _place_ws_column(sheet, fmt, [
+                ("auviso Motoren Legende {}".format(number), lh, lb, "Legende Motoren – " + title),
+                ("auviso Motoren {}".format(number), th, tbody, lnote)])
+            st = "OK" if vp and not note else (note or "Fehler")
+            if n < 2:
+                st += "; Tabellen unvollständig"
+            if not page_ok:
+                st += "; Papierformat prüfen"
+            if not tb:
+                st += "; kein Plankopf"
+        except Exception as ex:
+            st = "Fehler: {}".format(ex)
+        report.append([number, title, fmt, "1:{}".format(scale), st])
+    if prev:
+        try:
+            vs.Layer(prev)
+        except Exception:
+            pass
+    create_worksheet("auviso Motoren-Layouts", ["Plan-Nr.", "Titel", "Format", "Massstab", "Status"], report,
+                     "Erstellt {}".format(datetime.now().strftime("%d.%m.%Y %H:%M")))
+    alert("Motoren-Layouts", "{} Pläne:\n\n{}\n\nTabellen sind Arbeitsblatt-Bilder und lassen sich mit "
+          "'Motoren-Layouts' jederzeit neu erzeugen. Plankopf-Daten im auviso Plan Manager prüfen.".format(
+              len(report), "\n".join("{}  {}  {}  {}  – {}".format(*r) for r in report[:24])))
+
+
+# ===========================================================================
 
 # Dashboard: Tool-Tabelle, Hauptfenster, Anleitung, main()
 
@@ -16365,6 +16584,11 @@ TOOLS = [
      "Ab Startpunkt zu jedem Objekt, mit Beschriftung",
      "Abstand vom Startpunkt (z.B. Traversenende) zum Mittelpunkt jedes Objekts: Tabelle, Wert am Gerät, Beschriftung im Plan."),
 
+    ("RIG", "Motoren", "Motoren-Layouts", "motor_layout_generator",
+     "Planebenen mit Motorenplan, Legende und Tabelle",
+     "Erstellt eine Übersicht und pro Position einen Plan: Ansichtsbereich nur mit Rigging, rechts Legende der "
+     "Motortypen und Motorentabelle (Motor-ID, Position, Typ, Nennlast, Richtwert-Last, Höhe, Motorbox, Kabel). "
+     "Plankopf wird von einer vorhandenen Planebene kopiert; erneut ausführen aktualisiert die Pläne."),
     ("NET", "Netzwerk", "Network Planner", "network_planner",
      "IP, VLAN, Switch und Port, doppelte IPs",
      "IP, VLAN, Switch und Port prüfen, doppelte IPs finden."),
@@ -16589,6 +16813,7 @@ QUICK_TOOLS = [
     ("605 Hoist / Motorenliste", "hoist_inventory", "Alle Motoren als Tabelle", "RIG › Motoren"),
     ("606 Ground Support Ballast", "ground_support_ballast", "Last und Ballast pro Turm (Richtwert)", "RIG › Ground Support"),
     ("607 Abstände messen", "measure_distances", "Ab Startpunkt zu jedem Objekt, mit Beschriftung", "RIG › Messen"),
+    ("608 Motoren-Layouts", "motor_layout_generator", "Planebenen mit Motorenplan, Legende und Tabelle", "RIG › Motoren"),
     ("701 Network Planner", "network_planner", "IP, VLAN, Switch und Port, doppelte IPs", "NET › Netzwerk"),
     ("702 Switch / Port Plan", "switch_port_plan", "Geräte der Reihe nach auf Ports", "NET › Netzwerk"),
     ("801 Kabellängen / Lagerbestand", "configure_cable_stock", "Verfügbare Längen pro Kabeltyp", "SET › Kabel"),

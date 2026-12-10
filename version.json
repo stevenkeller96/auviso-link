@@ -1,9 +1,8 @@
 {
- "version": "4.14.0",
- "date": "2026-12-08 08:07",
+ "version": "4.15.0",
+ "date": "2026-12-10 08:43",
  "notes": [
-  "Motorlasten (Richtwert) und Phasenbilanz pro Verteiler für die App",
-  "'Zeigen' aus der App zoomt nicht mehr so nah ran (mind. 12 m Ausschnitt)"
+  "Neu: Motoren-Layouts (Befehl 608) – Planebenen mit Motorenplan, Legende und Motorentabelle"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "0a68a5079e995674"
