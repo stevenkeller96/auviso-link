@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.15.3"
+VERSION = "4.16.0"
 
 
 UNIVERSE_SIZE = 512
@@ -15582,9 +15582,16 @@ def link_snapshot():
                            for h in collect_record_objects(POWER_DISTRIBUTOR_RECORD)]
     out["outputs"] = [dict(_link_rec(h, OUTPUT_RECORD, ("ID", "Name", "Gewerk")), uid=_link_uid(h))
                       for h in collect_record_objects(OUTPUT_RECORD)]
-    out["paths"] = [dict(_link_rec(h, CABLE_PATH_RECORD, ("ID", "Art", "Von", "Nach", "Kabeltyp", "Länge m", "Stücke",
-                                                          "Anzahl", "Gewerk", "Reserve m")), uid=_link_uid(h))
-                    for h in collect_record_objects(CABLE_PATH_RECORD)]
+    out["paths"] = []
+    for h in collect_record_objects(CABLE_PATH_RECORD):
+        pd = dict(_link_rec(h, CABLE_PATH_RECORD, ("ID", "Art", "Von", "Nach", "Kabeltyp", "Länge m", "Stücke",
+                                                   "Anzahl", "Gewerk", "Reserve m")), uid=_link_uid(h))
+        try:
+            pd["cab"] = link_path_cable_info(h, conv)
+        except Exception:
+            pass
+        out["paths"].append(pd)
+    out["cable_stock"] = {k: list(v) for k, v in CABLE_STOCK.items()}
     hoists = []
     for h in collect_hoists():
         v = _hoist_vals(h) if "_hoist_vals" in globals() else {}
@@ -15597,6 +15604,7 @@ def link_snapshot():
             hd["load"], hd["cap_kg"] = loads[hd["uid"]]
     out["hoists"] = hoists
     out["power_balance"] = _link_cached("power", 5, link_power_balance) or {}
+    out["truss_spans"] = _link_cached("spans", 5, link_truss_spans) or []
     trusses = []
     for h in collect_trusses():
         try:
@@ -16461,6 +16469,356 @@ def motor_layout_generator():
 
 
 # ===========================================================================
+# v4.16: Kabelreserven, Truss-Felder, MVR-Export, Bausteine
+# ===========================================================================
+
+def link_path_cable_info(h, conv=None):
+    """Bedarf, Vorschlag und Status eines Kabelwegs für die App (wie in 'Cable Paths aktualisieren')."""
+    conv = conv or units_per_meter() or 1.0
+    length_m = path_length_m(h, conv)
+    res = to_float(get_custom_field(h, CABLE_PATH_RECORD, "Reserve m", "0"), 0.0)
+    ctype = get_custom_field(h, CABLE_PATH_RECORD, "Kabeltyp", "").strip()
+    ctype = CABLE_TYPE_ALIASES.get(ctype, ctype)
+    slack = to_float(get_custom_field(h, CABLE_PATH_RECORD, "Slack m", "0"), 0.0) \
+        if get_custom_field(h, CABLE_PATH_RECORD, "Slack", "0") == "1" else 0.0
+    height = to_float(get_custom_field(h, CABLE_PATH_RECORD, "Höhe m", "0"), 0.0)
+    if height < 0.05:
+        height = 0.0
+    need = length_m + height + res + slack
+    stock = CABLE_STOCK.get(ctype) or []
+    fixed = parse_pieces(get_custom_field(h, CABLE_PATH_RECORD, "Stücke", ""))
+    suggest = stock_pieces(need, stock) if stock else []
+    have = sum(fixed)
+    if not ctype:
+        status = "kein Kabeltyp"
+    elif not stock:
+        status = "Typ nicht im Bestand"
+    elif fixed and have + 1e-6 < need:
+        status = "zu kurz"
+    elif fixed:
+        status = "ok"
+    else:
+        status = "automatisch"
+    return {"need": round(need, 2), "raw": round(length_m, 2), "reserve": round(res + slack + height, 2),
+            "suggest": " + ".join(_fmt_len(p) for p in suggest), "have": round(have, 2), "status": status}
+
+
+def _truss_pieces_geo():
+    """Wie truss_segments(), aber mit Handle, System, Serie und kg/m je Stück."""
+    import math
+    conv = units_per_meter() or 1.0
+    out = []
+    for h in collect_trusses():
+        try:
+            (x1, y1), (x2, y2) = vs.GetBBox(h)
+        except Exception:
+            continue
+        w, hh = abs(x2 - x1), abs(y2 - y1)
+        cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+        try:
+            a = float(vs.GetSymRot(h))
+        except Exception:
+            a = 0.0 if w >= hh else 90.0
+        c, s_ = abs(math.cos(math.radians(a))), abs(math.sin(math.radians(a)))
+        den = c * c - s_ * s_
+        length = abs((w * c - hh * s_) / den) if abs(den) > 0.2 else max(w, hh) * 1.41
+        length = length or max(w, hh)
+        ux, uy = math.cos(math.radians(a)), math.sin(math.radians(a))
+        if a == 0.0 and hh > w:
+            ux, uy = 0.0, 1.0
+        L = length / conv
+        try:
+            kg = truss_self_weight(h)[0]
+        except Exception:
+            kg = 0.0
+        out.append({"h": h, "c": (cx, cy), "u": (ux, uy), "half": length / 2.0, "L": L,
+                    "kgm": (kg / L) if (kg and L > 0.1) else TRUSS_KG_PER_M,
+                    "system": _truss_system_name(h) or truss_position_name(h) or "",
+                    "series": _truss_series(h) or truss_inventory_key(h)})
+    return out
+
+
+def link_truss_spans():
+    """Felder zwischen zwei Motoren pro Truss-Strang: Länge, Last (Geräte + Boxen), Streckenlast, grösste
+    Einzellast und Eigengewicht. Kragarme (Ende ohne Motor) als eigene Felder. Für die Ampel in der App."""
+    import math
+    conv = units_per_meter() or 1.0
+    pieces = _truss_pieces_geo()
+    if not pieces:
+        return []
+    lat_tol = 0.4 * conv
+    runs = []                                        # gerade Stränge: gleiche Richtung, gleiche Linie
+    for p in pieces:
+        for r in runs:
+            dot = abs(p["u"][0] * r["u"][0] + p["u"][1] * r["u"][1])
+            if dot < 0.985:
+                continue
+            dx, dy = p["c"][0] - r["o"][0], p["c"][1] - r["o"][1]
+            if abs(-dx * r["u"][1] + dy * r["u"][0]) > lat_tol:
+                continue
+            if r["system"] and p["system"] and r["system"] != p["system"]:
+                continue
+            r["p"].append(p)
+            break
+        else:
+            runs.append({"u": p["u"], "o": p["c"], "p": [p], "system": p["system"]})
+    hoists = [(h, object_xy(h)) for h in collect_hoists()]
+    loads = []
+    for h in all_fixtures():
+        w = to_float(get_field(h, "weight"), 0.0)
+        if w:
+            loads.append((object_xy(h), w, "Gerät"))
+    for h in collect_record_objects(BOX_RECORD):
+        loads.append((object_xy(h), BOX_KG_DEFAULT, "Box"))
+    spans = []
+    for ri, r in enumerate(runs):
+        ux, uy = r["u"]
+        ox, oy = r["o"]
+        proj = lambda pt: ((pt[0] - ox) * ux + (pt[1] - oy) * uy, abs(-(pt[0] - ox) * uy + (pt[1] - oy) * ux))
+        ts = [proj(p["c"])[0] for p in r["p"]]
+        lo = min(t - p["half"] for t, p in zip(ts, r["p"]))
+        hi = max(t + p["half"] for t, p in zip(ts, r["p"]))
+        kgm = sum(p["kgm"] * p["L"] for p in r["p"]) / max(0.01, sum(p["L"] for p in r["p"]))
+        hs = sorted([(proj(xy)[0], safe_object_name(h) or "") for h, xy in hoists
+                     if proj(xy)[1] < 0.8 * conv and lo - 0.5 * conv <= proj(xy)[0] <= hi + 0.5 * conv])
+        hv = [_hoist_vals(h) for h, xy in hoists]
+        names = {}
+        for (h, xy), v in zip(hoists, hv):
+            names[round(proj(xy)[0], 1)] = v.get("id") or safe_object_name(h) or "Motor"
+        cuts = [lo] + [t for t, _ in hs] + [hi]
+        series = sorted({p["series"] for p in r["p"] if p["series"]})
+        for i in range(len(cuts) - 1):
+            a, b = cuts[i], cuts[i + 1]
+            if b - a < 0.05 * conv:
+                continue
+            kind = "Feld" if 0 < i < len(cuts) - 2 else "Kragarm"
+            if not hs:
+                kind = "ohne Motor"
+            inside = [(w, k) for xy, w, k in loads if proj(xy)[1] < 0.6 * conv and a <= proj(xy)[0] < b]
+            tot = sum(w for w, _ in inside)
+            L = (b - a) / conv
+            ends = [names.get(round(t, 1), "") for t in (a, b)]
+            spans.append({"run": ri + 1, "system": r["system"], "series": ", ".join(series), "kind": kind,
+                          "from": ends[0] or "Ende", "to": ends[1] or "Ende", "length": round(L, 2),
+                          "load": round(tot, 1), "n": len(inside), "udl": round(tot / L, 1) if L > 0 else 0,
+                          "pmax": round(max([w for w, _ in inside] or [0]), 1), "self_kgm": round(kgm, 1)})
+    return spans
+
+
+# ---------- MVR-Export ----------
+
+def _mvr_uuid(seed):
+    import uuid
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "auviso:" + str(seed))).upper()
+
+
+def auviso_mvr_xml():
+    """GeneralSceneDescription.xml (MVR 1.5): Ebenen, Geräte mit Patch, FID, Unit, Position und Lage."""
+    import math
+    from xml.sax.saxutils import escape, quoteattr
+    conv = units_per_meter() or 1.0
+    mm = 1000.0 / conv
+    layers, positions = {}, {}
+    for h in all_fixtures():
+        layers.setdefault(object_layer_name(h) or "Licht", []).append(h)
+    out = ['<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
+           '<GeneralSceneDescription verMajor="1" verMinor="5" provider="auviso" providerVersion={}>'.format(
+               quoteattr(VERSION)),
+           "<Scene>", "<AUXData>"]
+    for hs in layers.values():
+        for h in hs:
+            p = str(get_field(h, "position") or "").strip()
+            if p and p not in positions:
+                positions[p] = _mvr_uuid("pos:" + p)
+    for p, u in positions.items():
+        out.append('<Position name={} uuid="{}"/>'.format(quoteattr(p), u))
+    out += ["</AUXData>", "<Layers>"]
+    n = 0
+    for lname, hs in layers.items():
+        out.append('<Layer name={} uuid="{}"><ChildList>'.format(quoteattr(lname), _mvr_uuid("layer:" + lname)))
+        for h in hs:
+            x, y = object_xy(h)
+            try:
+                z = object_height(h)
+            except Exception:
+                z = 0.0
+            try:
+                rot = math.radians(float(vs.GetSymRot(h)))
+            except Exception:
+                rot = 0.0
+            c, s_ = math.cos(rot), math.sin(rot)
+            matrix = "{{{:.6f},{:.6f},0}}{{{:.6f},{:.6f},0}}{{0,0,1}}{{{:.3f},{:.3f},{:.3f}}}".format(
+                c, s_, -s_, c, x * mm, y * mm, z * mm)
+            typ = str(get_field(h, "device_type") or "Fixture")
+            gdtf = str(get_field(h, "gdtf_fixture_name") or typ)
+            mode = str(get_field(h, "gdtf_mode") or get_field(h, "fixture_mode") or get_field(h, "mode") or "")
+            fid = str(get_field(h, "fid") or "")
+            unit = str(get_field(h, "unit") or "")
+            uni = to_int(get_field(h, "universe"), 0)
+            adr = to_int(get_field(h, "address"), 0)
+            pos = str(get_field(h, "position") or "").strip()
+            uid = _mvr_uuid("fx:" + _link_uid(h))
+            out.append('<Fixture name={} uuid="{}">'.format(quoteattr((fid and "FID " + fid + " ") + typ), uid))
+            out.append("<Matrix>{}</Matrix>".format(matrix))
+            out.append("<GDTFSpec>{}</GDTFSpec>".format(escape(gdtf if gdtf.lower().endswith(".gdtf") else gdtf + ".gdtf")))
+            out.append("<GDTFMode>{}</GDTFMode>".format(escape(mode)))
+            if pos in positions:
+                out.append("<Position>{}</Position>".format(positions[pos]))
+            out.append("<FixtureID>{}</FixtureID>".format(escape(fid)))
+            out.append("<FixtureIDNumeric>{}</FixtureIDNumeric>".format(to_int(fid, 0)))
+            out.append("<UnitNumber>{}</UnitNumber>".format(to_int(unit, 0)))
+            if uni > 0 and adr > 0:
+                out.append('<Addresses><Address break="0">{}</Address></Addresses>'.format((uni - 1) * 512 + adr))
+            out.append("<CustomCommands/></Fixture>")
+            n += 1
+        out.append("</ChildList></Layer>")
+    out += ["</Layers>", "</Scene>", "</GeneralSceneDescription>"]
+    return "\n".join(out), n
+
+
+def mvr_export():
+    """MVR-Export: Vectorworks' eigener MVR-Export (mit GDTF-Dateien) oder ein schneller auviso-MVR
+    mit Patch, FID, Unit, Positionen und Lage – für grandMA3, Capture, Depence."""
+    choice = _ask_choice("MVR-Export", "Welcher Export?",
+                         ["Vectorworks MVR (mit GDTF-Dateien, Dialog von Vectorworks)",
+                          "auviso Schnell-MVR (Patch + Positionen, ohne GDTF-Dateien)"]) \
+        if "_ask_choice" in globals() else 1
+    if choice is None:
+        return
+    if choice == 0:
+        for name in ("Export MVR...", "Export MVR", "MVR exportieren...", "MVR exportieren"):
+            try:
+                vs.DoMenuTextByName(name, 0)
+                return
+            except Exception:
+                pass
+        alert("MVR-Export", "Der Vectorworks-MVR-Export war nicht erreichbar (Datei › Exportieren › MVR). "
+                            "Bitte dort starten oder den auviso Schnell-MVR wählen.")
+        return
+    import zipfile
+    xml, n = auviso_mvr_xml()
+    path = os.path.join(_doc_folder(), "{}_auviso.mvr".format(_doc_stem()))
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("GeneralSceneDescription.xml", xml)
+    alert("MVR-Export", "{} Geräte exportiert:\n{}\n\nOhne GDTF-Dateien: im Pult bzw. Visualisierer die Gerätetypen "
+                        "beim Import zuordnen (GDTF-Namen = Gerätetyp aus Vectorworks).".format(n, path))
+
+
+# ---------- Bausteine (Vorlagen-Bibliothek) ----------
+BAUSTEIN_PREFIX = "auviso Baustein – "
+
+
+def _ask_choice(title, text, options):
+    """Kleine Auswahl als Zahl; None = abgebrochen."""
+    lines = ["{}  {}".format(i + 1, o) for i, o in enumerate(options)]
+    t = _ask_lines(title, text + " Nummer stehen lassen, die anderen Zeilen löschen.", lines, "", "OK")
+    if t is None:
+        return None
+    for ln in t.splitlines():
+        m = re.match(r"\s*(\d+)", ln)
+        if m and 1 <= int(m.group(1)) <= len(options):
+            return int(m.group(1)) - 1
+    return 0
+
+
+def baustein_speichern():
+    """Markierte Objekte (Geräte, Traversen, Motoren, Boxen, Kabelwege …) als Baustein-Symbol speichern.
+    Tipp: in einer eigenen Datei 'auviso Bausteine.vwx' speichern, dann steht der Baustein allen Projekten zur Verfügung."""
+    sel = selected_all_objects()
+    if not sel:
+        alert("Baustein speichern", "Bitte zuerst die Objekte des Bausteins markieren.")
+        return
+    name = vs.StrDlog("Name des Bausteins (z. B. Standard LX-Truss 12 m):", "")
+    if not name:
+        return
+    sym = BAUSTEIN_PREFIX + name.strip()
+    if vs.GetObject(sym):
+        if not confirm("Baustein speichern", "'{}' gibt es schon. Ersetzen?".format(name), False):
+            return
+        try:
+            vs.DelObject(vs.GetObject(sym))
+        except Exception:
+            pass
+    xs, ys = [], []
+    for h in sel:
+        (x1, y1), (x2, y2) = vs.GetBBox(h)
+        xs += [x1, x2]
+        ys += [y1, y2]
+    cx, cy = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+    vs.BeginSym(sym)
+    vs.EndSym()
+    sd = vs.GetObject(sym)
+    n = 0
+    for h in sel:
+        d = vs.CreateDuplicateObject(h, sd)
+        if d:
+            vs.HMove(d, -cx, -cy)
+            n += 1
+    alert("Baustein speichern", "Baustein '{}' mit {} Objekten gespeichert (Symbol '{}').\n\nEinsetzen mit "
+                                "'Baustein einsetzen'. Gilt für alle Projekte, wenn er in der Datei "
+                                "'auviso Bausteine.vwx' liegt.".format(name, n, sym))
+
+
+def _baustein_library_path():
+    p = saved_get("baustein_file", "")
+    return p if p and os.path.exists(p) else ""
+
+
+def baustein_einsetzen():
+    """Baustein aus dieser Datei oder aus der Bausteine-Datei einsetzen: wird an den Mittelpunkt der Ansicht
+    gesetzt und in Einzelobjekte aufgelöst (Geräte behalten ihre Daten, danach z. B. DMX Auto Patcher)."""
+    names = []
+    try:
+        lst, n = vs.BuildResourceList(16, 0, "")
+        for i in range(1, n + 1):
+            nm = str(vs.GetNameFromResourceList(lst, i) or "")
+            if nm.startswith(BAUSTEIN_PREFIX):
+                names.append(("doc", nm, lst, i))
+    except Exception:
+        pass
+    lib = _baustein_library_path()
+    if lib:
+        try:
+            lst2, n2 = vs.BuildResourceListN(16, lib)
+            for i in range(1, n2 + 1):
+                nm = str(vs.GetNameFromResourceList(lst2, i) or "")
+                if nm.startswith(BAUSTEIN_PREFIX) and not any(x[1] == nm for x in names):
+                    names.append(("lib", nm, lst2, i))
+        except Exception:
+            pass
+    opts = [x[1][len(BAUSTEIN_PREFIX):] + ("  (Bibliothek)" if x[0] == "lib" else "") for x in names]
+    opts.append("Bausteine-Datei wählen …")
+    k = _ask_choice("Baustein einsetzen", "{} Bausteine gefunden{}.".format(
+        len(names), " (Bibliothek: {})".format(os.path.basename(lib)) if lib else ""), opts)
+    if k is None:
+        return
+    if k == len(names):
+        f = _pick_file("Bausteine-Datei (.vwx) wählen", "baustein_file")
+        if f:
+            saved_set("baustein_file", f)
+            alert("Baustein einsetzen", "Bausteine-Datei gesetzt:\n{}\n\nBefehl nochmals ausführen.".format(f))
+        return
+    src, nm, lst, i = names[k]
+    if src == "lib":
+        try:
+            vs.ImportResourceToCurrentFile(lst, i)
+        except Exception as e:
+            alert("Baustein einsetzen", "Import fehlgeschlagen: {}".format(e))
+            return
+    def place(pt):
+        vs.Symbol(nm, (pt[0], pt[1]), 0)
+        h = vs.LNewObj()
+        try:
+            vs.SymbolToGroup(h, 0)
+            vs.HUngroup(vs.LNewObj())
+        except Exception:
+            pass
+    vs.Message("Baustein '{}': Einfügepunkt im Plan anklicken".format(nm[len(BAUSTEIN_PREFIX):]))
+    vs.GetPt(place)
+
+
+
+# ===========================================================================
 
 # Dashboard: Tool-Tabelle, Hauptfenster, Anleitung, main()
 
@@ -16557,6 +16915,14 @@ TOOLS = [
      "Formatierte Arbeitsblätter mit Titel, Kopfzeile, farbigen Gruppen und Summen: DMX-Patch pro Universe "
      "(Belegung, Überschneidungen rot), Fixtures nach Position (kg, kW), Verteiler und Boxen, Zuleitungen, "
      "Motoren mit Motorkabel, Traversen pro Position + Inventar. Optional je eine A3-Planebene mit Plankopf."),
+    ("PROJ", "Bausteine", "Baustein speichern", "baustein_speichern",
+     "Markierte Objekte als wiederverwendbaren Baustein",
+     "Speichert die markierten Objekte (Geräte, Traversen, Motoren, Boxen, Kabelwege) als Symbol 'auviso Baustein – Name'. "
+     "In einer eigenen Datei 'auviso Bausteine.vwx' gespeichert, stehen die Bausteine allen Projekten zur Verfügung."),
+    ("PROJ", "Bausteine", "Baustein einsetzen", "baustein_einsetzen",
+     "Gespeicherten Aufbau per Klick in den Plan setzen",
+     "Listet die Bausteine dieser Datei und der Bausteine-Datei, setzt den gewählten an den angeklickten Punkt und löst "
+     "ihn in Einzelobjekte auf. Danach FIDs vergeben und patchen."),
     ("FIX", "Nummern", "Auto FID", "auto_naming_fixture",
      "Nach Lampentyp (101ff, 201ff) und Richtung",
      "FIDs der Auswahl nummerieren: Richtung (links/rechts, oben/unten, Uhrzeigersinn, pro Position) und optional "
@@ -16601,6 +16967,9 @@ TOOLS = [
      "Patch aus grandMA3 (MVR, XML, CSV) übernehmen",
      "grandMA3-Patch einlesen (MVR-Export, XML oder CSV), Geräte über FID, Gerätenummer oder Name zuordnen, "
      "Vorschau der Änderungen, dann Universe/Adresse schreiben. Zeigt Geräte nur in MA3 / nur im Plan und Mode-Unterschiede."),
+    ("DMX", "Listen und Export", "MVR-Export", "mvr_export",
+     "Szene für grandMA3, Capture, Depence",
+     "Vectorworks-MVR mit GDTF-Dateien oder auviso Schnell-MVR mit Patch, FID, Unit, Positionen und Lage."),
     ("DMX", "Listen und Export", "Patch-Export", "patch_export",
      "Nach FID sortiert, z. B. für grandMA",
      "Patch als CSV (FID, Typ, Mode, Universe, Adresse, Position, Unit, Soca) nach FID sortiert, z. B. für grandMA."),
@@ -16902,6 +17271,8 @@ QUICK_TOOLS = [
     ("118 Legende / Material", "material_legend", "Material aller Gewerke als Tabelle für den Plan", "PROJ › Pläne und Export"),
     ("119 easyjob-Export", "easyjob_export", "Material als CSV, ein Job pro Gewerk", "PROJ › Pläne und Export"),
     ("120 Pretty Patch", "pretty_patch", "Schöne Tabellen: DMX, Positionen, Strom, Motoren, Truss", "PROJ › Pläne und Export"),
+    ("121 Baustein speichern", "baustein_speichern", "Markierte Objekte als wiederverwendbaren Baustein", "PROJ › Bausteine"),
+    ("122 Baustein einsetzen", "baustein_einsetzen", "Gespeicherten Aufbau per Klick in den Plan setzen", "PROJ › Bausteine"),
     ("201 Auto FID", "auto_naming_fixture", "Nach Lampentyp (101ff, 201ff) und Richtung", "FIX › Nummern"),
     ("202 Gerätenummer → FID", "copy_unit_to_fid", "Gerätenummer oder anderes Feld ins FID-Feld", "FIX › Nummern"),
     ("203 Positionen", "positions_tool", "Position setzen oder von der nächsten Traverse", "FIX › Positionen"),
@@ -16919,6 +17290,7 @@ QUICK_TOOLS = [
     ("306 Wireless DMX Planner", "wireless_universes", "Funk-Universes: Sender, Kanal/Key, Konflikte", "DMX › Funk"),
     ("307 DMX Node Planner", "dmx_node_planner", "Universes auf Node-Ports verteilen", "DMX › Planung"),
     ("308 DMX Line Planner", "dmx_line_planner", "Geräte pro Universe und Position zu Linien", "DMX › Planung"),
+    ("309 MVR-Export", "mvr_export", "Szene für grandMA3, Capture, Depence", "DMX › Listen und Export"),
     ("401 Ausgangspunkt setzen", "output_points", "Punkt an der Verteilung, ab dem Kabel zählen", "PWR › Aufbau"),
     ("402 Verteiler und Boxen einfügen", "insert_boxes", "Symbol mit ID, Klasse, Beschriftung, Zuleitung", "PWR › Aufbau"),
     ("403 Stromverteiler-Objekte", "power_distributor_manager", "Gewählte Objekte als Stromverteiler erfassen", "PWR › Aufbau"),
