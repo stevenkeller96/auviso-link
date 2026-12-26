@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.16.0"
+VERSION = "4.17.0"
 
 
 UNIVERSE_SIZE = 512
@@ -15598,6 +15598,12 @@ def link_snapshot():
         hoists.append({"uid": _link_uid(h), "id": v.get("id") or safe_object_name(h) or "Motor", "type": v.get("type", ""),
                        "capacity": v.get("cap", ""), "height": v.get("height", ""),
                        "position": v.get("pos") or object_layer_name(h)})
+        try:                                                     # Lage in m (für Hallen-Hängepunkte in der App)
+            _x, _y = object_xy(h)
+            _c = units_per_meter() or 1.0
+            hoists[-1]["x"], hoists[-1]["y"] = round(_x / _c, 2), round(_y / _c, 2)
+        except Exception:
+            pass
     loads = _link_cached("rig", 5, link_rig_loads) or {}
     for hd in hoists:
         if hd["uid"] in loads:
@@ -16595,13 +16601,16 @@ def link_truss_spans():
             if not hs:
                 kind = "ohne Motor"
             inside = [(w, k) for xy, w, k in loads if proj(xy)[1] < 0.6 * conv and a <= proj(xy)[0] < b]
+            pts = sorted([round((proj(xy)[0] - a) / conv, 2), round(w, 1)] for xy, w, k in loads
+                         if proj(xy)[1] < 0.6 * conv and a <= proj(xy)[0] < b)[:80]
             tot = sum(w for w, _ in inside)
             L = (b - a) / conv
             ends = [names.get(round(t, 1), "") for t in (a, b)]
             spans.append({"run": ri + 1, "system": r["system"], "series": ", ".join(series), "kind": kind,
                           "from": ends[0] or "Ende", "to": ends[1] or "Ende", "length": round(L, 2),
                           "load": round(tot, 1), "n": len(inside), "udl": round(tot / L, 1) if L > 0 else 0,
-                          "pmax": round(max([w for w, _ in inside] or [0]), 1), "self_kgm": round(kgm, 1)})
+                          "pmax": round(max([w for w, _ in inside] or [0]), 1), "self_kgm": round(kgm, 1),
+                          "start": round((a - lo) / conv, 2), "pts": pts})     # Lage im Strang + Einzellasten (Mehrfeld)
     return spans
 
 
