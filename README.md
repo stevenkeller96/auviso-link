@@ -65,7 +65,7 @@ Die Projekte erwarten das SDK genau zwei Ordner höher (`../../VectorworksSDK/SD
 
 ## Credentials (optional, ab Vectorworks 2026)
 
-Damit die Warnung „unbekannter Entwickler“ wegfällt: `Credentials-auviso.json` mit euren Daten ausfüllen und an
+Damit die Warnung „unbekannter Entwickler“ wegfällt: eine `Credentials-auviso.json` (nicht im Repo, lokal aufbewahren) mit euren Daten ausfüllen und an
 devsupport@vectorworks.net schicken. Vectorworks schickt eine Datei `Credentials….vst` zurück, die neben das
 Plug-in in den Plug-ins-Ordner gehört. Pro Vectorworks-Version neu nötig.
 

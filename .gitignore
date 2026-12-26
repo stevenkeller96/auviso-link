@@ -3,3 +3,5 @@ SDKExamples/
 *.user
 .vs/
 __pycache__/
+Credentials-auviso.json
+Credentials*.vst
