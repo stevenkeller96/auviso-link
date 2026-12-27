@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.17.2"
+VERSION = "4.17.3"
 
 
 UNIVERSE_SIZE = 512
@@ -16002,7 +16002,25 @@ def time_now():
 
 
 def _script_path():
-    return os.path.abspath(__file__)
+    """Ort der Skriptdatei. Ist das Skript direkt in eine Vectorworks-Palette eingefügt (kein __file__),
+    die Datei nehmen, die die Kurzbefehle importieren (Benutzer-Plug-in-Ordner), sonst dort neu anlegen."""
+    f = globals().get("__file__")
+    if f and os.path.basename(f).lower().endswith(".py"):
+        return os.path.abspath(f)
+    dirs = []
+    for code in (-3, 3):
+        try:
+            d = vs.GetFolderPath(code)
+            if d and d not in dirs:
+                dirs.append(d)
+        except Exception:
+            pass
+    for d in dirs + [x for x in sys.path if isinstance(x, str)]:
+        cand = os.path.join(d, "auviso_Spotlight_Tools.py")
+        if os.path.isfile(cand):
+            return os.path.abspath(cand)
+    base = dirs[0] if dirs else os.path.expanduser("~/auviso-link")
+    return os.path.abspath(os.path.join(base, "auviso_Spotlight_Tools.py"))
 
 
 def _install_script(data):
@@ -16023,6 +16041,7 @@ def _install_script(data):
     except:
         pass
     tmp = path + ".download"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(tmp, "wb") as f:
         f.write(data)
     os.replace(tmp, path)
@@ -16281,6 +16300,10 @@ def auviso_update():
         VERSION, latest or "?", "installiert" if plugin_installed() else "nicht installiert (nur Skript)",
         "an" if auto else "aus")
     notes = "\n".join("• " + str(n) for n in res.get("notes", [])[:12])
+    if not globals().get("__file__"):
+        head += ("\n\nHinweis: Dieses Skript ist als Text in die Palette eingefügt und wird nicht ersetzt. "
+                 "Aktualisiert wird die Datei\n{}\nAm besten in der Palette den Kurzbefehl von der Kopierseite "
+                 "(eine Zeile) statt des ganzen Skripts verwenden.").format(_script_path())
     if newer:
         if confirm("auviso Update", head + "\n\nNeu in v{}:\n{}\n\nJetzt aktualisieren?".format(latest, notes), True):
             st["last_check"] = 0
