@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.17.1"
+VERSION = "4.17.2"
 
 
 UNIVERSE_SIZE = 512
@@ -15927,12 +15927,68 @@ def _update_state_save(st):
         pass
 
 
+_SSL_CTX = None
+
+
+def _ssl_context():
+    """Zertifikate für HTTPS. Das Python in Vectorworks (vor allem auf dem Mac) bringt keine eigenen
+    Stammzertifikate mit: dann die des Systems nehmen (macOS-Schlüsselbund) oder certifi.
+    Die Prüfung der Zertifikate bleibt immer eingeschaltet."""
+    global _SSL_CTX
+    if _SSL_CTX is not None:
+        return _SSL_CTX
+    import ssl
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+        ctx.load_verify_locations(certifi.where())
+    except Exception:
+        pass
+    if sys.platform == "darwin":
+        try:
+            import subprocess
+            pem = os.path.join(link_dir(), "cacerts.pem")
+            fresh = os.path.isfile(pem) and time_now() - os.path.getmtime(pem) < 7 * 86400
+            if not fresh:
+                out = b""
+                for kc in ("/System/Library/Keychains/SystemRootCertificates.keychain", "/Library/Keychains/System.keychain"):
+                    if os.path.exists(kc):
+                        out += subprocess.run(["/usr/bin/security", "find-certificate", "-a", "-p", kc],
+                                              capture_output=True, timeout=20).stdout
+                if b"BEGIN CERTIFICATE" in out:
+                    os.makedirs(os.path.dirname(pem), exist_ok=True)
+                    with open(pem + ".tmp", "wb") as f:
+                        f.write(out)
+                    os.replace(pem + ".tmp", pem)
+            if os.path.isfile(pem):
+                ctx.load_verify_locations(pem)
+        except Exception:
+            pass
+    _SSL_CTX = ctx
+    return ctx
+
+
 def _http_get(url, timeout=None):
     import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": "auviso-Spotlight-Tools/" + VERSION,
                                                "Cache-Control": "no-cache"})
-    with urllib.request.urlopen(req, timeout=timeout or UPDATE_TIMEOUT) as r:
-        return r.read()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout or UPDATE_TIMEOUT, context=_ssl_context()) as r:
+            return r.read()
+    except Exception as e:
+        if "CERTIFICATE_VERIFY_FAILED" not in str(e) and "SSL" not in str(e):
+            raise
+        # Rückfall: curl des Systems (prüft Zertifikate mit dem Schlüsselbund bzw. Windows-Zertifikatsspeicher)
+        import shutil, subprocess
+        curl = shutil.which("curl") or ("/usr/bin/curl" if os.path.exists("/usr/bin/curl") else None)
+        if not curl:
+            raise
+        r = subprocess.run([curl, "-fsSL", "--max-time", str(int(timeout or UPDATE_TIMEOUT) + 30),
+                            "-A", "auviso-Spotlight-Tools/" + VERSION, "-H", "Cache-Control: no-cache", url],
+                           capture_output=True, timeout=(timeout or UPDATE_TIMEOUT) + 60)
+        if r.returncode != 0:
+            raise RuntimeError("{} (curl: {})".format(e, r.stderr.decode("utf-8", "replace").strip()[:200]))
+        return r.stdout
 
 
 def update_info():

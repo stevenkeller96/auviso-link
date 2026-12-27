@@ -1,8 +1,8 @@
 {
- "version": "4.17.1",
- "date": "2026-12-27 20:47",
+ "version": "4.17.2",
+ "date": "2026-12-27 20:50",
  "notes": [
-  "Dashboard: Tabs mit vielen Befehlen (PROJ, CAB, SET) zweispaltig – das Fenster passt wieder auf den Bildschirm"
+  "Update auf dem Mac: Zertifikate aus dem macOS-Schlüsselbund, sonst Download über curl (Fehler CERTIFICATE_VERIFY_FAILED behoben)"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "0a68a5079e995674"
