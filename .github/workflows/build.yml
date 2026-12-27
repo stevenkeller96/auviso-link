@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "Examples2027/**"
+      - "Examples2026/**"
       - "tools/plugin_hash.py"
       - ".github/workflows/build.yml"
   workflow_dispatch:
@@ -74,10 +75,18 @@ jobs:
           git -C SDKExamples sparse-checkout set VectorworksSDK/SDK2027 ThirdPartySource Examples2027/WebPaletteExample
           chmod +x SDKExamples/VectorworksSDK/SDK2027/SDKLib/ToolsMac/BuildVWR/BuildVWR
 
+      - name: Mac-Bibliotheken des SDK 2027 vorhanden?
+        id: libs
+        run: |
+          if [ -f SDKExamples/VectorworksSDK/SDK2027/SDKLib/LibMac/Release/libVWSDK.a ]; then echo "ok=1" >> $GITHUB_OUTPUT
+          else echo "::notice::SDK 2027 enthält noch keine Mac-Bibliotheken (LibMac) – Mac-Build 2027 übersprungen."; echo "ok=0" >> $GITHUB_OUTPUT; fi
+
       - name: auvisoLink ins SDK kopieren
+        if: steps.libs.outputs.ok == '1'
         run: cp -R auviso-link/Examples2027/auvisoLink SDKExamples/Examples2027/
 
       - name: Xcode wählen (26.x, wie vom SDK 2027 verlangt)
+        if: steps.libs.outputs.ok == '1'
         run: |
           ls -d /Applications/Xcode*.app || true
           X=$(ls -d /Applications/Xcode_26.3*.app 2>/dev/null | head -1)
@@ -85,15 +94,17 @@ jobs:
           [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
           xcodebuild -version
 
-      - name: Bauen (Release, Apple Silicon + Intel)
+      - name: Bauen (Release)
+        if: steps.libs.outputs.ok == '1'
         run: |
           cd SDKExamples/Examples2027/auvisoLink
           xcodebuild -project auvisoLink2027.xcodeproj -scheme "auvisoLink Release" -configuration Release \
-            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             build | tail -n 80
           exit ${PIPESTATUS[0]}
 
       - name: ZIP zusammenstellen (ad-hoc signiert)
+        if: steps.libs.outputs.ok == '1'
         run: |
           LIB=$(find SDKExamples/Output -name auvisoLink.vwlibrary -type d | grep -i release | head -1)
           [ -z "$LIB" ] && LIB=$(find SDKExamples -name auvisoLink.vwlibrary -type d | head -1)
@@ -112,15 +123,84 @@ jobs:
           (cd dist && zip -r -y -X ../auvisoLink-Mac-VW2027.zip .)
 
       - name: Plug-in hochladen
+        if: steps.libs.outputs.ok == '1'
         uses: actions/upload-artifact@v4
         with:
           name: auvisoLink-Mac-VW2027
           path: auvisoLink-Mac-VW2027.zip
 
+  mac2026:
+    name: Mac – Vectorworks 2026
+    runs-on: macos-15
+    steps:
+      - name: auviso Link auschecken
+        uses: actions/checkout@v4
+        with:
+          path: auviso-link
+
+      - name: Vectorworks SDK 2026 holen (nur benötigte Ordner)
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/VectorworksDeveloper/SDKExamples.git SDKExamples
+          git -C SDKExamples sparse-checkout set VectorworksSDK/SDK2026 ThirdPartySource Examples2026/WebPaletteExample
+          chmod +x SDKExamples/VectorworksSDK/SDK2026/SDKLib/ToolsMac/BuildVWR/BuildVWR
+
+      - name: Mac-Bibliotheken des SDK 2026 vorhanden?
+        id: libs
+        run: |
+          if [ -f SDKExamples/VectorworksSDK/SDK2026/SDKLib/LibMac/Release/libVWSDK.a ]; then echo "ok=1" >> $GITHUB_OUTPUT
+          else echo "::notice::SDK 2026 enthält noch keine Mac-Bibliotheken (LibMac) – Mac-Build 2026 übersprungen."; echo "ok=0" >> $GITHUB_OUTPUT; fi
+
+      - name: auvisoLink ins SDK kopieren
+        if: steps.libs.outputs.ok == '1'
+        run: cp -R auviso-link/Examples2026/auvisoLink SDKExamples/Examples2026/
+
+      - name: Xcode wählen (16.x für SDK 2026)
+        if: steps.libs.outputs.ok == '1'
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          X=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version
+
+      - name: Bauen (Release)
+        if: steps.libs.outputs.ok == '1'
+        run: |
+          cd SDKExamples/Examples2026/auvisoLink
+          xcodebuild -project auvisoLink2026.xcodeproj -scheme "auvisoLink Release" -configuration Release \
+            ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            build | tail -n 80
+          exit ${PIPESTATUS[0]}
+
+      - name: ZIP zusammenstellen (ad-hoc signiert)
+        if: steps.libs.outputs.ok == '1'
+        run: |
+          LIB=$(find SDKExamples/Output -name auvisoLink.vwlibrary -type d | grep -i release | head -1)
+          [ -z "$LIB" ] && LIB=$(find SDKExamples -name auvisoLink.vwlibrary -type d | head -1)
+          echo "Plug-in: $LIB"
+          test -n "$LIB"
+          mkdir -p dist
+          ditto "$LIB" dist/auvisoLink.vwlibrary
+          codesign --force --deep --sign - dist/auvisoLink.vwlibrary
+          codesign --verify --deep --verbose=2 dist/auvisoLink.vwlibrary
+          lipo -info dist/auvisoLink.vwlibrary/Contents/MacOS/auvisoLink
+          ls -R dist/auvisoLink.vwlibrary | head -40
+          cp auviso-link/README.md dist/
+          H=$(python3 auviso-link/tools/plugin_hash.py)  # gleiche Quellen wie 2027
+          printf '{"plugin_hash": "%s", "commit": "%s", "platform": "mac"}\n' "$H" "${{ github.sha }}" > dist/build.json
+          cat dist/build.json
+          (cd dist && zip -r -y -X ../auvisoLink-Mac-VW2026.zip .)
+
+      - name: Plug-in hochladen
+        if: steps.libs.outputs.ok == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: auvisoLink-Mac-VW2026
+          path: auvisoLink-Mac-VW2026.zip
+
   release:
     name: Download veröffentlichen
-    needs: [windows, mac]
-    if: always() && github.ref == 'refs/heads/main' && (needs.windows.result == 'success' || needs.mac.result == 'success')
+    needs: [windows, mac, mac2026]
+    if: always() && github.ref == 'refs/heads/main' && (needs.windows.result == 'success' || needs.mac.result == 'success' || needs.mac2026.result == 'success')
     runs-on: ubuntu-latest
     steps:
       - name: Builds holen
@@ -143,13 +223,13 @@ jobs:
             if [ "$remote" != "$mine" ]; then echo "Veralteter Build – Release bleibt unverändert."; exit 0; fi
           fi
           # fehlt eine Plattform (Build fehlgeschlagen), die bisherige Datei aus dem alten Release behalten
-          for f in auvisoLink-Windows-VW2027.zip auvisoLink-Mac-VW2027.zip; do
+          for f in auvisoLink-Windows-VW2027.zip auvisoLink-Mac-VW2027.zip auvisoLink-Mac-VW2026.zip; do
             [ -f "builds/$f" ] || gh release download neuester-build -p "$f" -D builds -R "$REPO" || true
           done
           gh release delete neuester-build --cleanup-tag --yes -R "$REPO" || true
           gh release create neuester-build builds/*.zip -R "$REPO" --target "${{ github.sha }}" --latest \
-            --title "auviso Link – neuester Build (Windows und Mac, Vectorworks 2027)" \
+            --title "auviso Link – neuester Build (Windows 2027, Mac 2026/2027)" \
             --notes "Automatisch gebaut aus Commit ${{ github.sha }}.
           Windows: auvisoLink.vlb und Ordner auvisoLink.vwr in den Plug-ins-Ordner kopieren.
-          Mac: auvisoLink.vwlibrary in den Plug-ins-Ordner kopieren (oder in Vectorworks: 813 auviso Update → Plug-in installieren).
+          Mac (ZIP passend zur Vectorworks-Version): auvisoLink.vwlibrary in den Plug-ins-Ordner kopieren (oder in Vectorworks: 813 auviso Update → Plug-in installieren).
           Anleitung: README.md im ZIP."
