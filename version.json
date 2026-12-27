@@ -1,9 +1,10 @@
 {
- "version": "4.17.3",
- "date": "2026-12-27 20:54",
+ "version": "4.18.0",
+ "date": "2026-12-27 21:41",
  "notes": [
-  "Update auch, wenn das Skript direkt in die Palette eingefügt ist (Fehler '__file__ is not defined')",
-  "Update auf dem Mac: Zertifikate aus dem macOS-Schlüsselbund, sonst Download über curl"
+  "Plug-in 'auviso Link' jetzt auch für den Mac (Vectorworks 2026; 2027 folgt mit dem Mac-SDK von Vectorworks)",
+  "813 auviso Update installiert das Plug-in beim ersten Mal selbst (passend zu Rechner und Vectorworks-Version)",
+  "Auswahl: In der App gewählte Geräte werden in Vectorworks markiert, Auswahl in Vectorworks erscheint in der App"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "0a68a5079e995674"
