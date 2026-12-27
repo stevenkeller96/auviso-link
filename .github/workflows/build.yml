@@ -131,7 +131,7 @@ jobs:
 
   mac2026:
     name: Mac – Vectorworks 2026
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - name: auviso Link auschecken
         uses: actions/checkout@v4
@@ -154,11 +154,12 @@ jobs:
         if: steps.libs.outputs.ok == '1'
         run: cp -R auviso-link/Examples2026/auvisoLink SDKExamples/Examples2026/
 
-      - name: Xcode wählen (16.x für SDK 2026)
+      - name: Xcode wählen (16.x, sonst 26.x)
         if: steps.libs.outputs.ok == '1'
         run: |
           ls -d /Applications/Xcode*.app || true
           X=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
+          [ -z "$X" ] && X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
           [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
           xcodebuild -version
 

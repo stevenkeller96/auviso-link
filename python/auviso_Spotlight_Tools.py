@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.17.3"
+VERSION = "4.18.0"
 
 
 UNIVERSE_SIZE = 512
@@ -15575,6 +15575,10 @@ def link_snapshot():
             d[k] = str(get_field(h, k) or "")
         fixtures.append(d)
     out = {"fixtures": fixtures}
+    try:   # in Vectorworks markierte Geräte (die App übernimmt die Auswahl)
+        out["vw_selection"] = [_link_uid(h) for h in selected_fixtures()][:2000]
+    except Exception:
+        out["vw_selection"] = []
     out["boxes"] = [dict(_link_rec(h, BOX_RECORD, ("ID", "Typ", "Gewerk", "Eingang", "Ausgänge")), uid=_link_uid(h))
                     for h in collect_record_objects(BOX_RECORD)]
     out["distributors"] = [dict(_link_rec(h, POWER_DISTRIBUTOR_RECORD, ("ID", "Feed", "Gewerk", "Soca Prefix",
@@ -15877,16 +15881,40 @@ def _link_after_tool():
 # Quelle ist das öffentliche Repository stevenkeller96/auviso-link:
 #   version.json                      aktuelle Version, Neuigkeiten, Prüfsumme des Plug-ins
 #   python/auviso_Spotlight_Tools.py  dieses Skript
-#   Release "neuester-build"          fertig gebautes Plug-in (Windows, Vectorworks 2027)
+#   Release "neuester-build"          fertig gebautes Plug-in (Windows und Mac, Vectorworks 2027)
 # Automatisch: höchstens alle UPDATE_CHECK_HOURS Stunden beim Start eines Befehls bzw. im Takt des
 # Plug-ins. Das Skript gilt sofort, das Plug-in ab dem nächsten Start von Vectorworks.
 
 UPDATE_REPO_RAW = "https://raw.githubusercontent.com/stevenkeller96/auviso-link/main/"
-UPDATE_PLUGIN_ZIP = ("https://github.com/stevenkeller96/auviso-link/releases/download/"
-                     "neuester-build/auvisoLink-Windows-VW2027.zip")
+IS_MAC = sys.platform == "darwin"
+UPDATE_RELEASE_URL = "https://github.com/stevenkeller96/auviso-link/releases/download/neuester-build/"
+
+
+def _vw_year():
+    """Vectorworks-Version als Jahr (2026, 2027 …)."""
+    try:
+        major = vs.GetVersion()[0]
+        if 20 < int(major) < 80:
+            return 1995 + int(major)         # 31 = 2026, 32 = 2027
+    except Exception:
+        pass
+    try:
+        m = re.search(r"(20[2-9]\d)", vs.GetFolderPath(-3) or "")
+        if m:
+            return int(m.group(1))
+    except Exception:
+        pass
+    return 2027
+
+
+def _plugin_zip_url():
+    if IS_MAC:
+        return UPDATE_RELEASE_URL + "auvisoLink-Mac-VW{}.zip".format(_vw_year())
+    return UPDATE_RELEASE_URL + "auvisoLink-Windows-VW2027.zip"
 UPDATE_CHECK_HOURS = 4
 UPDATE_TIMEOUT = 6
-PLUGIN_FILES = ("auvisoLink.vlb", "auvisoLink.vwr")
+PLUGIN_FILES = ("auvisoLink.vwlibrary",) if IS_MAC else ("auvisoLink.vlb", "auvisoLink.vwr")
+PLUGIN_KEY = "auvisoLink.vwlibrary/Contents/MacOS/auvisoLink" if IS_MAC else "auvisoLink.vlb"   # zum Vergleichen
 
 
 def _update_store():
@@ -16078,9 +16106,31 @@ def _cleanup_old_plugin_files():
         pass
 
 
+def _extract_zip(zf, dest):
+    """ZIP entpacken und dabei Unix-Rechte und symbolische Links behalten (Mac-Bundle: ausführbare Datei)."""
+    import stat
+    for info in zf.infolist():
+        target = os.path.join(dest, info.filename)
+        mode = (info.external_attr >> 16) & 0xFFFF
+        if info.filename.endswith("/"):
+            os.makedirs(target, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if mode and stat.S_ISLNK(mode):
+            try:
+                os.symlink(zf.read(info).decode("utf-8"), target)
+            except FileExistsError:
+                pass
+            continue
+        with open(target, "wb") as f:
+            f.write(zf.read(info))
+        if mode & 0o777:
+            os.chmod(target, mode & 0o777)
+
+
 def _install_plugin(zip_data, want=""):
-    """Plug-in-Dateien tauschen. Geladene Dateien lassen sich unter Windows umbenennen, aber nicht
-    überschreiben: alte Datei -> *.old-<zeit>, neue Datei an ihren Platz. Aktiv ab dem nächsten Start."""
+    """Plug-in-Dateien tauschen. Geladene Dateien lassen sich umbenennen, aber nicht überschreiben:
+    alte Datei/Bundle -> *.old-<zeit>, neue an ihren Platz. Aktiv ab dem nächsten Start von Vectorworks."""
     import io
     import zipfile
     import shutil
@@ -16089,21 +16139,22 @@ def _install_plugin(zip_data, want=""):
     build = {}
     if "build.json" in names:
         build = json.loads(zf.read("build.json").decode("utf-8"))
-    if PLUGIN_FILES[0] not in names:
-        raise ValueError("Im Download fehlt {}.".format(PLUGIN_FILES[0]))
+    if PLUGIN_KEY not in names:
+        raise ValueError("Im Download fehlt {}.".format(PLUGIN_KEY))
     if want and build.get("plugin_hash") and build.get("plugin_hash") != want:
         return build.get("plugin_hash")   # GitHub baut die neue Version noch: nichts anfassen
     try:
-        with open(os.path.join(_plugin_dir(), PLUGIN_FILES[0]), "rb") as f:
-            if f.read() == zf.read(PLUGIN_FILES[0]):
+        with open(os.path.join(_plugin_dir(), PLUGIN_KEY), "rb") as f:
+            if f.read() == zf.read(PLUGIN_KEY):
                 return "gleich"
     except Exception:
         pass
     d = _plugin_dir()
+    os.makedirs(d, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d%H%M%S")
     staged = os.path.join(os.path.expanduser("~/auviso-link"), "plugin_neu")
     shutil.rmtree(staged, ignore_errors=True)
-    zf.extractall(staged)
+    _extract_zip(zf, staged)
     moved = []
     try:   # erst alle alten Dateien wegbenennen; klappt eine nicht, alles zurück (keine Mischversion)
         for fn in PLUGIN_FILES:
@@ -16124,11 +16175,29 @@ def _install_plugin(zip_data, want=""):
             continue
         dst = os.path.join(d, fn)
         if os.path.isdir(src):
-            shutil.copytree(src, dst)
+            shutil.copytree(src, dst, symlinks=True)
         else:
             shutil.copy2(src, dst)
+    if IS_MAC:   # von Python geladen = ohne Quarantäne-Flag; sicherheitshalber trotzdem entfernen
+        try:
+            import subprocess
+            subprocess.run(["/usr/bin/xattr", "-dr", "com.apple.quarantine", os.path.join(d, PLUGIN_FILES[0])],
+                           capture_output=True, timeout=20)
+        except Exception:
+            pass
     shutil.rmtree(staged, ignore_errors=True)
     return build.get("plugin_hash", "")
+
+
+def plugin_install_now():
+    """Plug-in 'auviso Link' zum ersten Mal installieren (z. B. auf dem Mac ohne Download im Browser)."""
+    info = update_info()
+    want = str(info.get("plugin_hash", ""))
+    got = _install_plugin(_http_get(_plugin_zip_url(), timeout=UPDATE_TIMEOUT * 10), "")
+    st = _update_state()
+    st["plugin_hash"] = want if got in ("gleich", want, "") else got
+    _update_state_save(st)
+    return os.path.join(_plugin_dir(), PLUGIN_FILES[0])
 
 
 def update_run(force=False, install=True):
@@ -16161,7 +16230,7 @@ def update_run(force=False, install=True):
         have = st.get("plugin_hash", "")
         if have != want and install:
             try:
-                got = _install_plugin(_http_get(UPDATE_PLUGIN_ZIP, timeout=UPDATE_TIMEOUT * 10), want)
+                got = _install_plugin(_http_get(_plugin_zip_url(), timeout=UPDATE_TIMEOUT * 10), want)
                 if got == "gleich":
                     st["plugin_hash"] = want      # installierte Datei ist schon die aktuelle
                 elif got and got != want:
@@ -16315,6 +16384,22 @@ def auviso_update():
         r = update_run()   # Plug-in nachziehen, falls nur dieses neu ist
         extra = _update_message(r)
         alert("auviso Update", head + "\n\nDu hast die neueste Version." + ("\n\n" + extra if extra else ""))
+    if not plugin_installed() and confirm("auviso Update",
+            "Das Plug-in 'auviso Link' ist noch nicht installiert. Es hält die auviso App ständig live mit "
+            "Vectorworks verbunden (sonst nur mit 812 auviso Link Sync).\n\nJetzt für {} installieren?".format(
+                "den Mac" if IS_MAC else "Windows"), True):
+        try:
+            where = plugin_install_now()
+            alert("auviso Update", "Plug-in installiert:\n{}\n\nJetzt Vectorworks neu starten, dann:\n"
+                  "1. Extras › Plug-ins › Plug-in-Manager: 'auviso Link' aktivieren (falls gefragt)\n"
+                  "2. Arbeitsumgebung bearbeiten › Menüs: Befehl 'auviso Link' (Kategorie auviso) in ein Menü ziehen\n"
+                  "3. Menübefehl 'auviso Link' ausführen – Palette mit grünem Punkt = live.".format(where))
+        except Exception as e:
+            if "404" in str(e):
+                alert("auviso Update", "Für Vectorworks {} auf dem {} gibt es noch keinen fertigen Build des Plug-ins.\n"
+                      "Bis dahin gleicht 812 auviso Link Sync auf Knopfdruck ab.".format(_vw_year(), "Mac" if IS_MAC else "PC"))
+            else:
+                alert("auviso Update", "Plug-in-Installation fehlgeschlagen:\n{}".format(e))
     if confirm("auviso Update", "Automatisch aktualisieren (alle {} Std. beim Start eines Befehls)?".format(
             UPDATE_CHECK_HOURS), auto):
         saved_set("auto_update", "1")

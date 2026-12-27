@@ -6,16 +6,44 @@ automatisch aus und schickt jede Änderung im Plan an die App. Man zeichnet ganz
 
 Gebaut wird es aus dem offiziellen SDK-Beispielpaket von Vectorworks (es enthält das SDK samt Bibliotheken).
 
-## Fertiges Plug-in herunterladen (ohne selbst zu bauen)
+## Fertiges Plug-in installieren (ohne selbst zu bauen)
 
-GitHub baut das Plug-in bei jeder Änderung automatisch (Windows, Vectorworks 2027):
-**https://github.com/stevenkeller96/auviso-link/releases/download/neuester-build/auvisoLink-Windows-VW2027.zip**
+GitHub baut das Plug-in bei jeder Änderung automatisch:
 
-ZIP entpacken und direkt mit Schritt 4 „Installieren“ weitermachen. Die Schritte 1–3 braucht es nur, wenn ihr selbst bauen wollt.
+| Rechner | Vectorworks | Download |
+|---|---|---|
+| Windows | 2027 | [auvisoLink-Windows-VW2027.zip](https://github.com/stevenkeller96/auviso-link/releases/download/neuester-build/auvisoLink-Windows-VW2027.zip) |
+| Mac | 2026 | [auvisoLink-Mac-VW2026.zip](https://github.com/stevenkeller96/auviso-link/releases/download/neuester-build/auvisoLink-Mac-VW2026.zip) |
+| Mac | 2027 | folgt, sobald Vectorworks die Mac-Bibliotheken des SDK 2027 veröffentlicht (bis dahin: 812 auviso Link Sync) |
 
-**Danach aktualisiert sich alles selbst:** Die auviso Tools (ab v4.10.0) prüfen alle 4 Stunden beim Start eines Befehls, ob hier eine neue Version liegt, und installieren Skript und Plug-in automatisch. Von Hand: Befehl **813 auviso Update**. Das Skript gilt sofort, das Plug-in nach dem nächsten Neustart von Vectorworks. Alte Versionen liegen in `~/auviso-link/backup`.
+### Am einfachsten: direkt aus Vectorworks (Mac und Windows)
 
-Inhalt: `python/auviso_Spotlight_Tools.py` (Skript), `version.json` (Version, Neuheiten, Plug-in-Prüfsumme), `Examples2027/auvisoLink` (Plug-in-Quellen).
+1. In Vectorworks **813 auviso Update** ausführen.
+2. Frage „Das Plug-in 'auviso Link' ist noch nicht installiert … Jetzt installieren?“ mit **Ja** beantworten.
+   Das Plug-in wird passend zu Rechner und Vectorworks-Version in den Plug-ins-Ordner gelegt.
+   (Auf dem Mac so ohne Gatekeeper-Warnung, weil die Datei nicht über den Browser kommt.)
+3. Vectorworks **neu starten** und weiter mit Schritt 4 „Installieren“ ab Punkt 3.
+
+### Von Hand (Download im Browser)
+
+* **Windows:** ZIP entpacken, `auvisoLink.vlb` **und** den Ordner `auvisoLink.vwr` in den Plug-ins-Ordner kopieren.
+* **Mac:** ZIP entpacken, `auvisoLink.vwlibrary` in den Plug-ins-Ordner kopieren
+  (`~/Library/Application Support/Vectorworks/2026/Plug-ins`). Weil die Datei aus dem Browser kommt, sperrt macOS sie –
+  einmal im Terminal freigeben:
+
+  ```
+  xattr -dr com.apple.quarantine ~/Library/Application\ Support/Vectorworks/2026/Plug-ins/auvisoLink.vwlibrary
+  ```
+
+**Danach aktualisiert sich alles selbst:** Die auviso Tools prüfen alle 4 Stunden beim Start eines Befehls, ob hier eine
+neue Version liegt, und installieren Skript und Plug-in automatisch (auch auf dem Mac). Von Hand: **813 auviso Update**.
+Das Skript gilt sofort, das Plug-in nach dem nächsten Neustart von Vectorworks. Alte Versionen liegen in `~/auviso-link/backup`.
+
+**Wichtig:** In der Skriptpalette die **einzeiligen Kurzbefehle** von der Kopierseite verwenden, nicht das ganze Skript
+einfügen – nur so lädt jeder Befehl die aktuelle Datei, die das Update pflegt.
+
+Inhalt: `python/auviso_Spotlight_Tools.py` (Skript), `version.json` (Version, Neuheiten, Plug-in-Prüfsumme),
+`Examples2027/auvisoLink` und `Examples2026/auvisoLink` (Plug-in-Quellen, gleicher Code).
 
 ## Was du brauchst
 
@@ -44,6 +72,9 @@ Die Projekte erwarten das SDK genau zwei Ordner höher (`../../VectorworksSDK/SD
 2. Schema **auvisoLink Release** wählen, *Product › Build*.
 3. Ergebnis: `SDKExamples/Output/2027/_Output/Release/auvisoLink.vwlibrary`
 4. Für andere Macs: unter *Signing & Capabilities* mit eurem Apple-Entwicklerkonto signieren (sonst blockiert Gatekeeper).
+   Der GitHub-Build ist „ad hoc“ signiert – das reicht, wenn das Plug-in über 813 auviso Update installiert wird.
+5. Für Vectorworks 2027 auf dem Mac braucht es `SDKLib/LibMac/Release` (libVWSDK.a, VWMM.framework) aus dem SDK-Download
+   von Vectorworks; im öffentlichen GitHub-Paket fehlen diese für 2027 noch (für 2026 sind sie dabei).
 
 ## 3b. Bauen unter Windows
 
@@ -55,7 +86,8 @@ Die Projekte erwarten das SDK genau zwei Ordner höher (`../../VectorworksSDK/SD
 
 1. Vectorworks beenden.
 2. `auvisoLink.vwlibrary` (Mac) bzw. `auvisoLink.vlb` **und** `auvisoLink.vwr` (Windows) in den Plug-ins-Ordner
-   des Benutzers kopieren – derselbe Ordner, in dem `auviso_Spotlight_Tools.py` liegt.
+   des Benutzers kopieren – derselbe Ordner, in dem `auviso_Spotlight_Tools.py` liegt
+   (oder 813 auviso Update erledigen lassen, siehe oben).
 3. Vectorworks starten. Weil das Plug-in (noch) keine Credentials-Datei hat, meldet Vectorworks einen
    „unbekannten Entwickler“: unter *Extras › Plug-ins › Plug-in-Manager* das Plug-in **aktivieren**.
 4. *Extras › Arbeitsumgebungen › Arbeitsumgebung bearbeiten › Menüs*: Befehl **auviso Link** (Kategorie „auviso“)
