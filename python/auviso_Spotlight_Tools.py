@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.17.0"
+VERSION = "4.17.1"
 
 
 UNIVERSE_SIZE = 512
@@ -17445,25 +17445,40 @@ def create_dashboard():
             vs.SetBelowItem(dialog, prev, ID_DMX_STATUS, 0, 8)
             prev = ID_DMX_STATUS
         tab_buttons = sorted(b for b in buttons if b >= 1000 and buttons[b][0] == key)
+        secs = []
         for s_idx, sec in enumerate(_tab_sections(key)[:8]):
-            sec_id = group + 2 + s_idx
-            sec_buttons = [b for b in tab_buttons if _tool_by_func(buttons[b][2])[1] == sec]
-            vs.CreateGroupBox(dialog, sec_id, sec, True)
-            vs.SetBelowItem(dialog, prev, sec_id, 0, gap)
-            first = None
-            for bid in sec_buttons:
-                vs.CreatePushButton(dialog, bid, buttons[bid][1])
-                if first is None:
-                    vs.SetFirstGroupItem(dialog, sec_id, bid)
-                    first = bid
+            secs.append((group + 2 + s_idx, sec, [b for b in tab_buttons if _tool_by_func(buttons[b][2])[1] == sec]))
+        # Vectorworks-Dialoge scrollen nicht: Tabs mit vielen Befehlen in zwei Spalten, damit das Fenster auf den Bildschirm passt.
+        cols = _dashboard_columns(secs)
+        hint_w = 40 if len(cols) > 1 else 54
+        for c_idx, col in enumerate(cols):
+            col_id = group + 90 + c_idx
+            vs.CreateGroupBox(dialog, col_id, "", False)
+            sec_prev = None
+            for sec_id, sec, sec_buttons in col:
+                vs.CreateGroupBox(dialog, sec_id, sec, True)
+                if sec_prev is None:
+                    vs.SetFirstGroupItem(dialog, col_id, sec_id)
                 else:
-                    vs.SetBelowItem(dialog, row_prev, bid, 0, 3)
-                row_prev = bid
-                if not compact:
-                    hint_id = bid + 40
-                    vs.CreateStaticText(dialog, hint_id, _tool_by_func(buttons[bid][2])[4], 54)
-                    vs.SetRightItem(dialog, bid, hint_id, 10, 0)
-            prev, gap = sec_id, 8
+                    vs.SetBelowItem(dialog, sec_prev, sec_id, 0, 8)
+                sec_prev = sec_id
+                first = None
+                for bid in sec_buttons:
+                    vs.CreatePushButton(dialog, bid, buttons[bid][1])
+                    if first is None:
+                        vs.SetFirstGroupItem(dialog, sec_id, bid)
+                        first = bid
+                    else:
+                        vs.SetBelowItem(dialog, row_prev, bid, 0, 3)
+                    row_prev = bid
+                    if not compact:
+                        hint_id = bid + 40
+                        vs.CreateStaticText(dialog, hint_id, _tool_by_func(buttons[bid][2])[4], hint_w)
+                        vs.SetRightItem(dialog, bid, hint_id, 10, 0)
+            if c_idx == 0:
+                vs.SetBelowItem(dialog, prev, col_id, 0, gap)
+            else:
+                vs.SetRightItem(dialog, group + 90, col_id, 14, 0)
 
     vs.CreateTabControl(dialog, ID_TAB_CONTROL)
     for key, _label, _intro in TABS:
@@ -17484,6 +17499,26 @@ def create_dashboard():
     vs.SetBelowItem(dialog, ID_QUICK_LABEL, ID_TAB_CONTROL, 0, 8)
     vs.SetBelowItem(dialog, ID_TAB_CONTROL, ID_FOOTER, 0, 6)
     return dialog
+
+
+DASHBOARD_TWO_COLUMNS_FROM = 10      # ab so vielen Befehlen pro Tab zwei Spalten
+
+
+def _dashboard_columns(secs):
+    """Abschnitte eines Tabs auf eine oder zwei Spalten verteilen (Höhe möglichst gleich)."""
+    secs = [x for x in secs if x[2]]
+    n = sum(len(x[2]) for x in secs)
+    if n < DASHBOARD_TWO_COLUMNS_FROM or len(secs) < 2:
+        return [secs] if secs else []
+    weight = lambda x: len(x[2]) + 1.4               # Rahmen + Titel ≈ 1,4 Zeilen
+    total = sum(weight(x) for x in secs)
+    left, acc = [], 0.0
+    for x in secs:
+        if left and acc + weight(x) / 2 > total / 2:
+            break
+        left.append(x)
+        acc += weight(x)
+    return [left, secs[len(left):]]
 
 
 DASHBOARD_DIALOG_ID = None

@@ -1,8 +1,8 @@
 {
- "version": "4.17.0",
- "date": "2026-12-26 16:06",
+ "version": "4.17.1",
+ "date": "2026-12-27 20:47",
  "notes": [
-  "Truss-Felder mit Lage der Einzellasten (Mehrfeld-Rechnung in der App), Motoren mit Lage (Hallen-Hängepunkte)"
+  "Dashboard: Tabs mit vielen Befehlen (PROJ, CAB, SET) zweispaltig – das Fenster passt wieder auf den Bildschirm"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "0a68a5079e995674"
