@@ -22,6 +22,8 @@ os.makedirs(gen, exist_ok=True)
 probes = os.path.join(sdk, "SDKLib", "Source", "OnlyMac", "NNAVectorworksSDKProbes.d")
 if os.path.exists(probes):                               # DTrace-Probes wie im Original-Projekt
     subprocess.run(["dtrace", "-h", "-s", probes, "-o", os.path.join(gen, "NNAVectorworksSDKProbes.h")], check=False)
+with open(os.path.join(gen, "StdHeaders.h"), "w") as f:        # Prefix der SDK-Bibliothek (im SDK-Paket nicht enthalten)
+    f.write('#pragma once\n#include "VectorworksSDK.h"\n')
 args += ["-I" + gen]
 for k in ("HEADER_SEARCH_PATHS", "USER_HEADER_SEARCH_PATHS"):
     for p in shlex.split(g(k)):
