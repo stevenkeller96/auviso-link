@@ -7,6 +7,7 @@ on:
       - "Examples2027/**"
       - "Examples2026/**"
       - "tools/plugin_hash.py"
+      - "tools/build_vwsdk_mac.py"
       - ".github/workflows/build.yml"
   workflow_dispatch:
 
@@ -72,14 +73,15 @@ jobs:
       - name: Vectorworks SDK 2027 holen (nur benötigte Ordner)
         run: |
           git clone --depth 1 --filter=blob:none --sparse https://github.com/VectorworksDeveloper/SDKExamples.git SDKExamples
-          git -C SDKExamples sparse-checkout set VectorworksSDK/SDK2027 ThirdPartySource Examples2027/WebPaletteExample
+          git -C SDKExamples sparse-checkout set VectorworksSDK/SDK2027 VectorworksSDK/SDK2026/SDKLib/LibMac ThirdPartySource Examples2027/WebPaletteExample
           chmod +x SDKExamples/VectorworksSDK/SDK2027/SDKLib/ToolsMac/BuildVWR/BuildVWR
 
       - name: Mac-Bibliotheken des SDK 2027 vorhanden?
         id: libs
         run: |
-          if [ -f SDKExamples/VectorworksSDK/SDK2027/SDKLib/LibMac/Release/libVWSDK.a ]; then echo "ok=1" >> $GITHUB_OUTPUT
-          else echo "::notice::SDK 2027 enthält noch keine Mac-Bibliotheken (LibMac) – Mac-Build 2027 übersprungen."; echo "ok=0" >> $GITHUB_OUTPUT; fi
+          if [ -f SDKExamples/VectorworksSDK/SDK2027/SDKLib/LibMac/Release/libVWSDK.a ]; then echo "own=0" >> $GITHUB_OUTPUT
+          else echo "::notice::SDK 2027 ohne Mac-Bibliotheken – libVWSDK.a wird aus den SDK-Quellen gebaut, VWMM.framework aus SDK 2026 (Vorschau)."; echo "own=1" >> $GITHUB_OUTPUT; fi
+          echo "ok=1" >> $GITHUB_OUTPUT
 
       - name: auvisoLink ins SDK kopieren
         if: steps.libs.outputs.ok == '1'
@@ -93,6 +95,16 @@ jobs:
           [ -z "$X" ] && X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
           [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
           xcodebuild -version
+
+      - name: Mac-Bibliotheken selbst erstellen (Vorschau)
+        if: steps.libs.outputs.own == '1'
+        run: |
+          L=SDKExamples/VectorworksSDK/SDK2027/SDKLib/LibMac/Release
+          mkdir -p "$L"
+          cp -R SDKExamples/VectorworksSDK/SDK2026/SDKLib/LibMac/Release/VWMM.framework "$L/"
+          python3 auviso-link/tools/build_vwsdk_mac.py SDKExamples/Examples2027/auvisoLink auvisoLink2027.xcodeproj "auvisoLink Release" \
+            "$PWD/SDKExamples/VectorworksSDK/SDK2027" "$PWD/$L/libVWSDK.a"
+          ls -la "$L"
 
       - name: Bauen (Release)
         if: steps.libs.outputs.ok == '1'
@@ -118,7 +130,7 @@ jobs:
           ls -R dist/auvisoLink.vwlibrary | head -40
           cp auviso-link/README.md dist/
           H=$(python3 auviso-link/tools/plugin_hash.py)
-          printf '{"plugin_hash": "%s", "commit": "%s", "platform": "mac"}\n' "$H" "${{ github.sha }}" > dist/build.json
+          printf '{"plugin_hash": "%s", "commit": "%s", "platform": "mac", "preview": %s}\n' "$H" "${{ github.sha }}" "${{ steps.libs.outputs.own == '1' && 'true' || 'false' }}" > dist/build.json
           cat dist/build.json
           (cd dist && zip -r -y -X ../auvisoLink-Mac-VW2027.zip .)
 
