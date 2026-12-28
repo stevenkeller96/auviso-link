@@ -1,8 +1,8 @@
 {
- "version": "4.18.1",
- "date": "2026-12-28 10:10",
+ "version": "4.18.2",
+ "date": "2026-12-28 11:48",
  "notes": [
-  "Zeigen aus der App: springt in den Bereich (ganze Position, mind. 20 m) und markiert nur die gewählten Geräte"
+  "Mac: Plug-in kommt in den Ordner Plug-ins (nicht Plug-ins/Data, wo das Skript liegt)"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "0a68a5079e995674"

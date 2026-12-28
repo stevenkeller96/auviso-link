@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.18.1"
+VERSION = "4.18.2"
 
 
 UNIVERSE_SIZE = 512
@@ -16112,10 +16112,31 @@ def _install_script(data):
 
 
 def _plugin_dir():
-    return os.path.dirname(_script_path())
+    """Plug-ins-Ordner von Vectorworks. Liegt das Skript in Plug-ins/Data (Standard auf dem Mac),
+    gehört das Plug-in eine Ebene höher – aus Data lädt Vectorworks keine Plug-ins."""
+    d = os.path.dirname(_script_path())
+    if os.path.basename(d.rstrip("/\\")).lower() == "data":
+        d = os.path.dirname(d.rstrip("/\\"))
+    return d
+
+
+def _plugin_fix_location():
+    """Ein Plug-in, das Version 4.18.0/4.18.1 versehentlich nach Plug-ins/Data gelegt hat, an den richtigen Ort verschieben."""
+    try:
+        good = _plugin_dir()
+        wrong = os.path.dirname(_script_path())
+        if os.path.normcase(good) == os.path.normcase(wrong):
+            return
+        for fn in PLUGIN_FILES:
+            src, dst = os.path.join(wrong, fn), os.path.join(good, fn)
+            if os.path.exists(src) and not os.path.exists(dst):
+                os.rename(src, dst)
+    except Exception:
+        pass
 
 
 def plugin_installed():
+    _plugin_fix_location()
     return os.path.exists(os.path.join(_plugin_dir(), PLUGIN_FILES[0]))
 
 
