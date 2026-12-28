@@ -24,6 +24,17 @@ if os.path.exists(probes):                               # DTrace-Probes wie im 
     subprocess.run(["dtrace", "-h", "-s", probes, "-o", os.path.join(gen, "NNAVectorworksSDKProbes.h")], check=False)
 with open(os.path.join(gen, "StdHeaders.h"), "w") as f:        # Prefix der SDK-Bibliothek (im SDK-Paket nicht enthalten)
     f.write('#pragma once\n#include "VectorworksSDK.h"\n')
+# Platzhalter für eine Cloud-Schnittstelle, die im öffentlichen SDK fehlt (nur in Vectorworks Cloud aktiv)
+os.makedirs(os.path.join(gen, "Interfaces", "VectorWorks"), exist_ok=True)
+with open(os.path.join(gen, "Interfaces", "VectorWorks", "IDirigiblePlugin.h"), "w") as f:
+    f.write("""#pragma once
+namespace VectorWorks { namespace Cloud {
+  struct IDirigiblePluginStub { int GetTranslateLocale() { return 0; } };
+  static const int IID_DirigiblePlugin = 0;
+  class IDirigiblePluginPtr { public: explicit IDirigiblePluginPtr(int) {} explicit operator bool() const { return false; }
+    IDirigiblePluginStub* operator->() { return nullptr; } };
+} }
+""")
 args += ["-I" + gen]
 for k in ("HEADER_SEARCH_PATHS", "USER_HEADER_SEARCH_PATHS"):
     for p in shlex.split(g(k)):
