@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.18.0"
+VERSION = "4.18.1"
 
 
 UNIVERSE_SIZE = 512
@@ -15718,44 +15718,74 @@ def _link_cmd_set_record(cmd):
     return {"ok": True, "changed": [cmd.get("uid")], "message": "gespeichert"}
 
 
-LINK_SELECT_VIEW_M = 12.0   # "In VW zeigen" aus der App: Ausschnitt mindestens so breit (m)
+LINK_SELECT_VIEW_M = 20.0   # "Zeigen" aus der App: Ausschnitt mindestens so breit (m)
+
+
+def _link_area_handles(hs):
+    """Bereich um die Geräte: alle Geräte derselben Position (Traverse/Stange), damit 'Zeigen'
+    in den Bereich springt statt auf eine einzelne Lampe zu zoomen."""
+    pos = set()
+    for h in hs:
+        try:
+            p = str(get_field(h, "position") or "").strip()
+            if p:
+                pos.add(p)
+        except Exception:
+            pass
+    area = list(hs)
+    if pos:
+        try:
+            for f in all_fixtures():
+                if len(area) > 600:
+                    break
+                if str(get_field(f, "position") or "").strip() in pos:
+                    area.append(f)
+        except Exception:
+            pass
+    return area
 
 
 def _link_cmd_select(cmd):
     hs = [h for h in (_link_find(str(u)) for u in cmd.get("uids", [])) if h]
-    try:
-        vs.DSelectAll()
-    except:
-        pass
-    for h in hs:
+
+    def select_only(items):
         try:
-            vs.SetSelect(h)
-        except:
+            vs.DSelectAll()
+        except Exception:
             pass
+        for h in items:
+            try:
+                vs.SetSelect(h)
+            except Exception:
+                pass
+
     zoom = cmd.get("zoom", True)
     if hs and zoom:
+        area = _link_area_handles(hs) if zoom == "near" else hs
+        select_only(area)                          # Ausschnitt auf den ganzen Bereich …
         try:
             vs.DoMenuTextByName("Fit To Objects", 0)
-        except:
+        except Exception:
             pass
         if zoom == "near":
-            # Nicht so nah ran: Ausschnitt auf mindestens LINK_SELECT_VIEW_M Meter vergrössern (Mitte bleibt)
+            # … und nie näher als LINK_SELECT_VIEW_M Meter (Mitte bleibt)
             try:
                 conv = units_per_meter() or 1.0
                 xs, ys = [], []
-                for h in hs:
+                for h in area:
                     (x1, y1), (x2, y2) = vs.GetBBox(h)
                     xs += [x1, x2]
                     ys += [y1, y2]
                 size = max(max(xs) - min(xs), max(ys) - min(ys), 0.01) / conv
-                factor = min(60.0, max(1.0, LINK_SELECT_VIEW_M / size))
+                factor = min(80.0, max(1.0, LINK_SELECT_VIEW_M / size))
                 if factor > 1.05:
                     vs.SetZoom(vs.GetZoom() / factor)
-            except:
+            except Exception:
                 pass
+    select_only(hs)                                # … markiert sind nur die gewählten Geräte
     try:
         vs.ReDrawAll()
-    except:
+    except Exception:
         pass
     return {"ok": bool(hs), "message": "{} Objekte markiert".format(len(hs))}
 
