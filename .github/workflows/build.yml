@@ -112,7 +112,7 @@ jobs:
         run: |
           cd SDKExamples/Examples2027/auvisoLink
           xcodebuild -project auvisoLink2027.xcodeproj -scheme "auvisoLink Release" -configuration Release \
-            ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            ONLY_ACTIVE_ARCH=NO OTHER_LDFLAGS='$(inherited) -lobjc -framework CoreFoundation' CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             build | tail -n 80
           exit ${PIPESTATUS[0]}
 
@@ -181,7 +181,7 @@ jobs:
         run: |
           cd SDKExamples/Examples2026/auvisoLink
           xcodebuild -project auvisoLink2026.xcodeproj -scheme "auvisoLink Release" -configuration Release \
-            ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+            ONLY_ACTIVE_ARCH=NO OTHER_LDFLAGS='$(inherited) -lobjc -framework CoreFoundation' CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             build | tail -n 80
           exit ${PIPESTATUS[0]}
 

@@ -122,6 +122,64 @@ static bool RunPythonTick()
 
 
 // --------------------------------------------------------------------------------------------------------
+// Mac: eigener Takt. Vectorworks blendet auf dem Mac seine Paletten aus, sobald ein anderes Programm vorne ist
+// (z. B. die auviso App) – dann ruft das JavaScript der Palette tick() nicht mehr auf und Befehle bleiben liegen.
+// Ein CFRunLoop-Timer im Hauptthread übernimmt den Takt (nur im normalen Ereignis-Modus: nie während Dialogen
+// oder Werkzeug-Aktionen) und App Nap wird für Vectorworks ausgeschaltet, damit der Timer nicht gedrosselt wird.
+static bool sTickBusy = false;
+
+static void TickNow()
+{
+	if ( sTickBusy )
+		return;
+	sTickBusy = true;
+	if ( Link().shouldTick() )
+	{
+		RunPythonTick();
+		Link().noteTick( "" );
+	}
+	sTickBusy = false;
+}
+
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <objc/runtime.h>
+#include <objc/message.h>
+
+static void MacTimerCallback(CFRunLoopTimerRef, void*)
+{
+	TickNow();
+}
+
+static void StartMacTimer()
+{
+	static CFRunLoopTimerRef sTimer = nullptr;
+	if ( sTimer )
+		return;
+	sTimer = CFRunLoopTimerCreate( kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + 1.0, 0.4, 0, 0, MacTimerCallback, nullptr );
+	if ( sTimer )
+		CFRunLoopAddTimer( CFRunLoopGetMain(), sTimer, kCFRunLoopDefaultMode );
+
+	// [[NSProcessInfo processInfo] beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep reason:@"auviso Link"]
+	Class cls = objc_getClass( "NSProcessInfo" );
+	if ( cls )
+	{
+		id info = ((id (*)(id, SEL)) objc_msgSend)( (id) cls, sel_registerName( "processInfo" ) );
+		if ( info )
+		{
+			const unsigned long long opts = 0x00FFFFFFULL & ~(1ULL << 20);
+			id act = ((id (*)(id, SEL, unsigned long long, id)) objc_msgSend)( info, sel_registerName( "beginActivityWithOptions:reason:" ),
+																				 opts, (id) CFSTR( "auviso Link: Abgleich mit der auviso App" ) );
+			if ( act )
+				CFRetain( (CFTypeRef) act );
+		}
+	}
+}
+#else
+static void StartMacTimer() {}
+#endif
+
+// --------------------------------------------------------------------------------------------------------
 BEGIN_WebPalette_DISPATCH_MAP(CPaletteJSProvider)
 ADD_WebPalette_FUNCTION( "tick", OnTick )
 ADD_WebPalette_FUNCTION( "setPaused", OnSetPaused )
@@ -153,6 +211,7 @@ void CPaletteJSProvider::OnInit(IInitContext* context)
 
 	if ( ! Link().running() )
 		Link().start();
+	StartMacTimer();
 }
 
 static nlohmann::json StatusJson(bool ranPython, bool ok)
@@ -172,11 +231,13 @@ static nlohmann::json StatusJson(bool ranPython, bool ok)
 void CPaletteJSProvider::OnTick(const TXString& objName, const TXString& functionName, const std::vector<nlohmann::json>& args, VectorWorks::UI::IJSFunctionCallbackContext* context)
 {
 	bool ran = false, ok = true;
-	if ( Link().shouldTick() )
+	if ( ! sTickBusy && Link().shouldTick() )
 	{
+		sTickBusy = true;
 		ran = true;
 		ok = RunPythonTick();
 		Link().noteTick( "" );
+		sTickBusy = false;
 	}
 	context->Resolve( StatusJson( ran, ok ) );
 }

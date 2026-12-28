@@ -1,9 +1,10 @@
 {
  "version": "4.18.2",
- "date": "2026-12-28 11:48",
+ "date": "2026-12-28 11:58",
  "notes": [
+  "Plug-in Mac: eigener Takt – Befehle aus der auviso App (z. B. Update, Zeigen, Tools) laufen auch, wenn Vectorworks im Hintergrund ist",
   "Mac: Plug-in kommt in den Ordner Plug-ins (nicht Plug-ins/Data, wo das Skript liegt)"
  ],
  "palette_hash": "ee60bc61d0fcd460",
- "plugin_hash": "0a68a5079e995674"
+ "plugin_hash": "6fb7a9425e659b72"
 }
