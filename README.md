@@ -14,7 +14,7 @@ GitHub baut das Plug-in bei jeder Änderung automatisch:
 |---|---|---|
 | Windows | 2027 | [auvisoLink-Windows-VW2027.zip](https://github.com/stevenkeller96/auviso-link/releases/download/neuester-build/auvisoLink-Windows-VW2027.zip) |
 | Mac | 2026 | [auvisoLink-Mac-VW2026.zip](https://github.com/stevenkeller96/auviso-link/releases/download/neuester-build/auvisoLink-Mac-VW2026.zip) |
-| Mac | 2027 | folgt, sobald Vectorworks die Mac-Bibliotheken des SDK 2027 veröffentlicht (bis dahin: 812 auviso Link Sync) |
+| Mac | 2027 | [auvisoLink-Mac-VW2027.zip](https://github.com/stevenkeller96/auviso-link/releases/download/neuester-build/auvisoLink-Mac-VW2027.zip) – **Vorschau**: Bibliothek aus den SDK-Quellen gebaut, VWMM aus SDK 2026 (die offiziellen Mac-Bibliotheken 2027 fehlen noch) |
 
 ### Am einfachsten: direkt aus Vectorworks (Mac und Windows)
 
