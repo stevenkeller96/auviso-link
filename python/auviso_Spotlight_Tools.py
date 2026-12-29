@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.18.2"
+VERSION = "4.19.0"
 
 
 UNIVERSE_SIZE = 512
@@ -15634,7 +15634,23 @@ def link_snapshot():
         trusses.append({"uid": _link_uid(h), "type": truss_inventory_key(h), "length": round(L, 2), "kg": round(kg, 1),
                         "position": truss_position_name(h), "system": _truss_system_name(h),
                         "series": _truss_series(h), "trim": trim, "trim_src": src, "layer": object_layer_name(h)})
+    try:   # Lage der Traversen in m (Draufsicht in der App)
+        _c = units_per_meter() or 1.0
+        geo = {}
+        for g in _truss_pieces_geo():
+            (cx, cy), (ux, uy), hl = g["c"], g["u"], g["half"]
+            geo[_link_uid(g["h"])] = [round((cx - ux * hl) / _c, 2), round((cy - uy * hl) / _c, 2),
+                                      round((cx + ux * hl) / _c, 2), round((cy + uy * hl) / _c, 2)]
+        for t in trusses:
+            if t["uid"] in geo:
+                t["seg"] = geo[t["uid"]]
+    except Exception:
+        pass
     out["trusses"] = trusses
+    try:
+        out["classes"] = [c for c in document_classes() if c != "Keine" and c != "None"][:3000]
+    except Exception:
+        out["classes"] = []
     out["tools"] = [{"tab": t[0], "section": t[1], "label": t[2], "func": t[3], "hint": t[4], "help": t[5]} for t in TOOLS]
     out["tabs"] = [{"key": k, "label": l, "intro": i} for k, l, i in TABS]
     out["cable_types"] = sorted(CABLE_STOCK)
@@ -15691,9 +15707,23 @@ def _link_cmd_set_fields(cmd):
             a = to_int(f.pop("address", get_field(h, "address")), 0)
             if u > 0 and a > 0:
                 set_dmx_patch(h, u, a)
+        cls = f.pop("class", None)
+        if cls:
+            try:
+                if cls not in document_classes():
+                    cur = vs.ActiveClass()
+                    vs.NameClass(cls)          # Klasse anlegen …
+                    vs.NameClass(cur)          # … und aktive Klasse zurück
+                vs.SetClass(h, cls)
+            except Exception:
+                pass
         for k, v in f.items():
             if k in LINK_EDITABLE_FIXTURE_FIELDS:
                 set_field(h, k, v)
+        try:
+            vs.ResetObject(h)
+        except Exception:
+            pass
         done.append(it.get("uid"))
     return {"ok": not failed, "changed": done, "failed": failed,
             "message": "{} Geräte geändert{}".format(len(done), ", {} nicht gefunden".format(len(failed)) if failed else "")}
