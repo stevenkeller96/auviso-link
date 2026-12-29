@@ -1,11 +1,10 @@
 {
- "version": "4.20.0",
- "date": "2026-12-29 23:55",
+ "version": "4.21.0",
+ "date": "2026-12-30 00:40",
  "notes": [
-  "Layout-Generator mit Dialog: Gewerk × Übersicht / Details, Format und Massstab werden vorgeschlagen",
-  "Plannummern nach GVW26 (Formatziffer + laufende Nummer), auch für die Motoren-Layouts",
-  "Datenvisualisierung pro Plan (Universe, Motor-Auslastung, Trusssystem, Typ …) mit Legende",
-  "Rigging-Details: mehrere Trusssysteme pro A3 mit Traversenstückliste unter jedem System"
+  "Layout-Generator: QR-Code pro Gewerk (Link pro Projekt gemerkt, Tool 123 QR-Links)",
+  "Licht-Details: DMX- und HAN-Marken, Streifen Steckplatz / Universe, lange Positionen in 1:50 geteilt",
+  "Bauten-Details mit Ansicht von vorne, Rigging-Lastenplan mit Punktlasten, Koordinaten und CSV"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "6fb7a9425e659b72"

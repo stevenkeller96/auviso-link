@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.20.0"
+VERSION = "4.21.0"
 
 
 UNIVERSE_SIZE = 512
@@ -17140,18 +17140,18 @@ def _lg_paper(fmt, portrait):
     return (h, w) if portrait else (w, h)
 
 
-def _lg_area(fmt, portrait, legend):
-    """Zeichenbereich in mm: (Breite, Höhe, Mitte x, Mitte y) – Blattmitte = 0/0."""
+def _lg_area(fmt, portrait, legend, top=0.0):
+    """Zeichenbereich in mm: (Breite, Höhe, Mitte x, Mitte y) – Blattmitte = 0/0. top = Reserve oben (Streifen)."""
     pw, ph = _lg_paper(fmt, portrait)
     m = LAYOUT_MARGIN_MM
     dw = pw - 2 * m - (LG_LEGEND_MM[fmt] if legend else 0.0)
-    dh = ph - 2 * m - LG_TB_MM[fmt]
-    return max(dw, 20.0), max(dh, 20.0), -pw / 2.0 + m + dw / 2.0, ph / 2.0 - m - dh / 2.0
+    dh = ph - 2 * m - LG_TB_MM[fmt] - top
+    return max(dw, 20.0), max(dh, 20.0), -pw / 2.0 + m + dw / 2.0, ph / 2.0 - m - top - dh / 2.0
 
 
-def _lg_scale_for(exts, fmt, portrait, legend, min_scale, strips=1):
+def _lg_scale_for(exts, fmt, portrait, legend, min_scale, strips=1, top=0.0):
     """Kleinste Massstabszahl, bei der alle Ausschnitte (B, H in m) in ihren Streifen passen."""
-    dw, dh, _, _ = _lg_area(fmt, portrait, legend)
+    dw, dh, _, _ = _lg_area(fmt, portrait, legend, top)
     sh = dh / max(strips, 1) - (6.0 if strips > 1 else 0.0)
     for s in [x for x in LG_SCALES if x >= min_scale]:
         if all(e[0] * 1000.0 / s <= dw and e[1] * 1000.0 / s <= sh for e in exts):
@@ -17159,20 +17159,25 @@ def _lg_scale_for(exts, fmt, portrait, legend, min_scale, strips=1):
     return None
 
 
-def _lg_best(exts, fmt, legend, min_scale, strips=1):
-    """Beste Ausrichtung für ein Format: (Massstab, hoch) – bei Gleichstand quer."""
-    best = None
-    for portrait in (False, True):
-        s = _lg_scale_for(exts, fmt, portrait, legend, min_scale, strips)
-        if s and (best is None or s < best[0]):
-            best = (s, portrait)
-    return best
+def _lg_best(exts, fmt, legend, min_scale, strips=1, top=0.0, lim=None):
+    """Ausrichtung für ein Format: (Massstab, hoch). Bevorzugt die Ausrichtung des Inhalts (breit → quer);
+    die andere nur, wenn die bevorzugte das Limit nicht schafft oder bei Übersichten feiner wird."""
+    wide = sum(e[0] for e in exts) * (1 if strips == 1 else 1.0 / strips) >= max(e[1] for e in exts) * strips
+    order = (False, True) if wide else (True, False)
+    res = [(s, pt) for pt in order for s in [_lg_scale_for(exts, fmt, pt, legend, min_scale, strips, top)] if s]
+    if not res:
+        return None
+    if lim is not None:
+        ok = [r for r in res if r[0] <= lim]
+        if ok:
+            return ok[0]
+    return min(res, key=lambda r: r[0])
 
 
-def _lg_suggest(exts, kind, trade, legend, force=None, strips=1):
+def _lg_suggest(exts, kind, trade, legend, force=None, strips=1, top=0.0):
     """Format, Ausrichtung und Massstab vorschlagen. kind: 'overview' oder 'detail'."""
     if force and force in PAPER_MM:
-        b = _lg_best(exts, force, legend, 10, strips)
+        b = _lg_best(exts, force, legend, 10, strips, top)
         return (force, b[1], b[0]) if b else (force, False, LG_SCALES[-1])
     if kind == "overview":
         steps = [("A2", LG_OVERVIEW_MAX), ("A1", LG_OVERVIEW_MAX), ("A0", LG_OVERVIEW_MAX)]
@@ -17184,11 +17189,11 @@ def _lg_suggest(exts, kind, trade, legend, force=None, strips=1):
         if strips > 1:
             steps = [("A3", lim), ("A2", lim), ("A1", 200)]
     for fmt, lim in steps:
-        b = _lg_best(exts, fmt, legend, min_s, strips)
+        b = _lg_best(exts, fmt, legend, min_s, strips, top, None if kind == "overview" else lim)
         if b and b[0] <= lim:
             return fmt, b[1], b[0]
     fmt = "A0" if kind == "overview" else steps[-1][0]
-    b = _lg_best(exts, fmt, legend, min_s, strips)
+    b = _lg_best(exts, fmt, legend, min_s, strips, top)
     return (fmt, b[1], b[0]) if b else (fmt, False, LG_SCALES[-1])
 
 
@@ -17364,12 +17369,24 @@ def _lg_plans(c, sel):
         boxes = [b for b in boxes if b]
         if not boxes:
             return
+        extra = extra or {}
+        if trade == "Licht" and kind == "detail" and sel.get("split") and len(boxes) == 1 and not sel["fmt_det"]:
+            boxes = _lg_split(boxes[0], conv, sel["legend"]) or boxes
+            if len(boxes) > 1:
+                extra["parts"] = len(boxes)
+        if trade == "Bauten" and kind == "detail" and sel.get("elev"):
+            extra["elev"] = True
         strips = len(boxes)
-        col = sel["legend"] and strips == 1 and not (trade == "Rigging" and kind == "detail")   # Rigging: Tabelle unter dem System
-        fmt, portrait, scale = _lg_suggest([_lg_ext(b, conv) for b in boxes], kind, trade, col,
-                                           sel["fmt_over"] if kind == "overview" else sel["fmt_det"], strips)
+        col = sel["legend"] and not (trade == "Rigging" and kind == "detail") and (strips == 1 or trade == "Licht")
+        exts = [_lg_ext(b, conv) for b in boxes]
+        if extra.get("elev"):                              # Grundriss nur im oberen Teil, darunter die Ansicht
+            exts = [(e[0], e[1] / LG_ELEV_PLAN_SHARE) for e in exts]
+        top = LG_BAND_MM if (trade == "Licht" and kind == "detail" and sel.get("marks")) else 0.0
+        extra["top"] = top
+        fmt, portrait, scale = _lg_suggest(exts, kind, trade, col,
+                                           sel["fmt_over"] if kind == "overview" else sel["fmt_det"], strips, top)
         plans.append({"key": key, "title": title, "kind": kind, "trade": trade, "boxes": boxes, "col": col,
-                      "fmt": fmt, "portrait": portrait, "scale": scale, "dv": dv, "extra": extra or {}})
+                      "fmt": fmt, "portrait": portrait, "scale": scale, "dv": dv, "extra": extra})
     pad = DETAIL_PADDING_M
     if sel["over"].get("Gesamt"):
         add("Übersicht", "Übersicht", "overview", None, [_lg_pad(c["all"], pad, conv)], sel["dv"].get("Gesamt", "Keine"))
@@ -17380,6 +17397,10 @@ def _lg_plans(c, sel):
             if g == "Rigging":
                 box = _lg_union([box] + [s["box"] for s in c["systems"]])
             add(g + " Übersicht", g + " Übersicht", "overview", g, [_lg_pad(box, pad, conv)], dv)
+        if g == "Rigging" and sel.get("loads") and c["hoists"]:
+            box = _lg_union([_lg_bbox(h) for h in c["hoists"]] + [s["box"] for s in c["systems"]])
+            add("Rigging Lastenplan", "Rigging Lastenplan", "overview", "Rigging", [_lg_pad(box, pad, conv)],
+                dv if dv != "Keine" else "Motor-Auslastung", {"loads": True})
         if g == "Rigging" and sel.get("motors") and c["hoists"]:
             box = _lg_union([_lg_bbox(h) for h in c["hoists"]] + [s["box"] for s in c["systems"]])
             add("Rigging Motoren", "Rigging Motoren", "overview", "Rigging", [_lg_pad(box, pad, conv)], dv,
@@ -17397,9 +17418,9 @@ def _lg_plans(c, sel):
         elif g == "Licht":
             for p in sorted(c["positions"], key=_lg_natkey):
                 hs = c["positions"][p]
-                box = _lg_pad(_lg_union([_lg_bbox(h) for h in hs]), pad, conv)
-                tr = [s["box"] for s in c["systems"] if _lg_overlap(s["box"], box) > 0]
-                box = _lg_pad(_lg_union([box] + tr), 0.5, conv) if tr else box
+                raw = _lg_union([_lg_bbox(h) for h in hs])
+                tr = [s["box"] for s in c["systems"] if _lg_touch(s["box"], _lg_pad(raw, 0.5, conv))]
+                box = _lg_pad(_lg_union([raw] + tr), pad, conv)
                 add("Licht Detail " + p, "Licht - " + p, "detail", "Licht", [box], dv, {"position": p})
         else:
             for a in c["areas"][g]:
@@ -17460,6 +17481,7 @@ def _lg_dialog(c):
     D_FO_L, D_FO, D_FD_L, D_FD = 210, 211, 212, 213
     D_LEG, D_PREV, D_UPD, D_PDF = 220, 221, 222, 223
     D_ALL, D_NONE, D_NOTE = 230, 231, 240
+    D_LOAD, D_MARK, D_SPLIT, D_ELEV, D_QR = 203, 224, 225, 226, 227
     FO = ["Automatisch", "A2", "A1", "A0"]
     FD = ["Automatisch", "A4", "A3", "A2"]
     dialog = vs.CreateLayout("auviso Layout-Generator", True, "Weiter", "Abbrechen")
@@ -17492,6 +17514,7 @@ def _lg_dialog(c):
         vs.SetRightItem(dialog, b + 2, b + 3, 0, 0)
         prev = b
     vs.CreateCheckBox(dialog, D_MOT, "Rigging: zusätzlich Motorenplan mit Motorentabelle")
+    vs.CreateCheckBox(dialog, D_LOAD, "Rigging: Lastenplan für die Halle (Punktlasten mit Koordinaten, CSV)")
     vs.CreateStaticText(dialog, D_PER_L, "Trusssysteme pro Rigging-Detailplan:", 34)
     vs.CreateEditInteger(dialog, D_PER, to_int(saved.get("per_sheet"), 3), 5)
     vs.CreateStaticText(dialog, D_FO_L, "Format Übersichten:", 34)
@@ -17499,6 +17522,10 @@ def _lg_dialog(c):
     vs.CreateStaticText(dialog, D_FD_L, "Format Details:", 34)
     vs.CreatePullDownMenu(dialog, D_FD, 18)
     vs.CreateCheckBox(dialog, D_LEG, "Legende und Tabellen (nur verwendete Symbole)")
+    vs.CreateCheckBox(dialog, D_MARK, "Licht-Details: DMX- und HAN-Marken, Streifen Steckplatz / Universe")
+    vs.CreateCheckBox(dialog, D_SPLIT, "Lange Positionen in 2–3 Ausschnitte teilen, damit 1:50 auf A3 passt")
+    vs.CreateCheckBox(dialog, D_ELEV, "Bauten-Details: Ansicht von vorne unter den Grundriss")
+    vs.CreateCheckBox(dialog, D_QR, "QR-Code pro Gewerk setzen (Link pro Gewerk, wird pro Projekt gemerkt)")
     vs.CreateCheckBox(dialog, D_PREV, "Planliste vor dem Erstellen zeigen (Titel, Format, Massstab ändern)")
     vs.CreateCheckBox(dialog, D_UPD, "Bestehende Pläne aktualisieren (Nummer bleibt)")
     vs.CreateCheckBox(dialog, D_PDF, "Danach Planset als PDF exportieren")
@@ -17507,14 +17534,19 @@ def _lg_dialog(c):
     vs.CreateStaticText(dialog, D_NOTE, "Nummern nach GVW26: 1. Ziffer Format (0-2 = A0-A2, 3 = A3 quer, 4 = A3 hoch / "
                         "A4 quer, 5 = A4 hoch), dann laufende Nummer. QR-Code bitte wie bisher von Hand einfügen.", 80)
     vs.SetBelowItem(dialog, prev, D_MOT, 0, 12)
-    vs.SetBelowItem(dialog, D_MOT, D_PER_L, 0, 8)
+    vs.SetBelowItem(dialog, D_MOT, D_LOAD, 0, 6)
+    vs.SetBelowItem(dialog, D_LOAD, D_PER_L, 0, 8)
     vs.SetRightItem(dialog, D_PER_L, D_PER, 0, 0)
     vs.SetBelowItem(dialog, D_PER_L, D_FO_L, 0, 10)
     vs.SetRightItem(dialog, D_FO_L, D_FO, 0, 0)
     vs.SetBelowItem(dialog, D_FO_L, D_FD_L, 0, 6)
     vs.SetRightItem(dialog, D_FD_L, D_FD, 0, 0)
     vs.SetBelowItem(dialog, D_FD_L, D_LEG, 0, 12)
-    vs.SetBelowItem(dialog, D_LEG, D_PREV, 0, 6)
+    vs.SetBelowItem(dialog, D_LEG, D_MARK, 0, 6)
+    vs.SetBelowItem(dialog, D_MARK, D_SPLIT, 0, 6)
+    vs.SetBelowItem(dialog, D_SPLIT, D_ELEV, 0, 6)
+    vs.SetBelowItem(dialog, D_ELEV, D_QR, 0, 6)
+    vs.SetBelowItem(dialog, D_QR, D_PREV, 0, 6)
     vs.SetBelowItem(dialog, D_PREV, D_UPD, 0, 6)
     vs.SetBelowItem(dialog, D_UPD, D_PDF, 0, 6)
     vs.SetBelowItem(dialog, D_PDF, D_ALL, 0, 12)
@@ -17586,6 +17618,13 @@ def _lg_dialog(c):
                 except Exception:
                     pass
                 setb(D_LEG, saved.get("legend", True))
+                setb(D_LOAD, bool(c["hoists"]) and saved.get("loads", False))
+                try:
+                    vs.EnableItem(dialog, D_LOAD, bool(c["hoists"]))
+                except Exception:
+                    pass
+                for i_, k_ in ((D_MARK, "marks"), (D_SPLIT, "split"), (D_ELEV, "elev"), (D_QR, "qr")):
+                    setb(i_, saved.get(k_, True))
                 setb(D_PREV, saved.get("preview", True))
                 setb(D_UPD, saved.get("update", True))
                 setb(D_PDF, saved.get("pdf", False))
@@ -17609,6 +17648,8 @@ def _lg_dialog(c):
             sel["fmt_over"] = None if fo == FO[0] else fo
             sel["fmt_det"] = None if fd == FD[0] else fd
             sel["legend"], sel["preview"] = getb(D_LEG), getb(D_PREV)
+            sel["loads"], sel["marks"], sel["split"] = getb(D_LOAD), getb(D_MARK), getb(D_SPLIT)
+            sel["elev"], sel["qr"] = getb(D_ELEV), getb(D_QR)
             sel["update"], sel["pdf"] = getb(D_UPD), getb(D_PDF)
             st["sel"] = sel
         return item
@@ -17660,9 +17701,9 @@ def _lg_preview(plans, c, sel):
         scale = to_int(str(scale_t).split(":")[-1], 0)
         exts = [_lg_ext(b, conv) for b in p["boxes"]]
         if (fmt, portrait) != (p["fmt"], p["portrait"]) and (scale == p["scale"] or not scale):
-            scale = _lg_scale_for(exts, fmt, portrait, p["col"], 10, len(exts)) or LG_SCALES[-1]
+            scale = _lg_scale_for(exts, fmt, portrait, p["col"], 10, len(exts), p["extra"].get("top", 0.0)) or LG_SCALES[-1]
         elif not scale:
-            fmt, portrait, scale = _lg_suggest(exts, p["kind"], p["trade"], p["col"], fmt, len(exts))
+            fmt, portrait, scale = _lg_suggest(exts, p["kind"], p["trade"], p["col"], fmt, len(exts), p["extra"].get("top", 0.0))
         p["fmt"], p["portrait"], p["scale"] = fmt, portrait, scale
         p["title"] = title or p["title"]
         ch = LG_DV["Übersicht" if p["trade"] is None else p["trade"]]
@@ -17722,17 +17763,7 @@ def _lg_viewport(sheet, box, scale, trade, center_mm, key):
                 pass
     except Exception as e:
         note = "Ausschnitt: {}".format(e)
-    keep = LG_KEEP.get(trade)
-    if keep:
-        hide_roots = [r for k, v in GEWERK_CLASS_TREE.items() if k not in keep for r in v]
-        for cl in document_classes():
-            hide = any(cl == r or cl.startswith(r + CLASS_SEP) or cl.startswith(r + "_") for r in hide_roots)
-            if trade == "Bauten" and not hide:
-                hide = any(cl.startswith(r) for r in (".10_", ".11_"))
-            try:
-                vs.SetVPClassVisibility(vp, cl, -1 if hide else 0)
-            except Exception:
-                pass
+    _lg_vp_classes(vp, trade)
     try:
         vs.UpdateVP(vp)
     except Exception:
@@ -17958,6 +17989,14 @@ def _lg_tables(p, c, boxes):
     inside = lambda b: b and any(_lg_touch(b, bx) for bx in boxes)
     out = []
     trade = p["trade"]
+    if p["extra"].get("loads"):
+        head, rows, note = _lg_load_rows(c)
+        try:
+            path = write_csv("{}_Lastenplan.csv".format(_doc_stem()), head, rows)
+            note += "  CSV: " + os.path.basename(path or "")
+        except Exception:
+            pass
+        return [("auviso LG {} Lastenplan".format(nr), head, rows, note)]
     if p["extra"].get("motors"):
         rows = [r for r in _motor_rows() if inside(_lg_bbox(r["h"]))]
         lh, lb, note = _motor_legend(rows)
@@ -18063,19 +18102,32 @@ def _lg_build(p, c, sel, template_tb):
     else:
         notes.append("kein Plankopf-Stil für {} gefunden".format(_lg_fmt_text(fmt, portrait)))
     dw, dh, cx, cy = _lg_area(fmt, portrait, p["col"])
+    bands = p["trade"] == "Licht" and p["kind"] == "detail" and sel.get("marks")
+    band_top = cy + dh / 2.0
+    if bands:                                              # oben Platz für die Streifen Steckplatz / Universe
+        dh -= LG_BAND_MM
+        cy -= LG_BAND_MM / 2.0
+    elev_area = None
+    if p["extra"].get("elev"):
+        elev_area = (cx, cy - dh / 2.0 + dh * (1 - LG_ELEV_PLAN_SHARE) / 2.0, dw, dh * (1 - LG_ELEV_PLAN_SHARE))
+        dh *= LG_ELEV_PLAN_SHARE
+        cy = elev_area[1] + elev_area[3] / 2.0 + dh / 2.0
     n = len(p["boxes"])
     vps = []
     mm = (units_per_meter() or 1000.0) / 1000.0
     conv = c["conv"]
     names = p["extra"].get("systems") or []
+    if p["extra"].get("parts"):
+        names = ["{} ({}/{})".format(p["extra"].get("position", ""), i + 1, n) for i in range(n)]
     tabs = _lg_tables(p, c, p["boxes"]) if sel["legend"] else []
     below = []                                             # (x, y) unter jedem System für dessen Tabelle
-    strip = p["trade"] == "Rigging" and p["kind"] == "detail"
+    strip = (p["trade"] == "Rigging" and p["kind"] == "detail") or n > 1
+    rig_tabs = p["trade"] == "Rigging" and p["kind"] == "detail"
     for i, box in enumerate(p["boxes"]):
         if strip:                                          # Streifen wie in euren Rigging-Plänen: Kopfzeile, Plan, Tabelle
             top = cy + dh / 2.0 - dh * i / n
             vh = (box[3] - box[1]) / conv * 1000.0 / scale
-            center = (cx, top - 7.0 - vh / 2.0)
+            center = (cx, top - 7.0 - vh / 2.0) if rig_tabs else (cx, top - dh / n / 2.0 - 2.0)
             below.append((cx - dw / 2.0, top - 7.0 - vh - 3.0))
         else:
             center = (cx, cy)
@@ -18092,9 +18144,27 @@ def _lg_build(p, c, sel, template_tb):
                     attach_record(t, LAYOUT_RECORD)
     if not vps:
         return number, "Fehler: " + "; ".join(notes)
+    if p["extra"].get("parts"):
+        _lg_part_arrows(sheet, vps)
+    if elev_area:
+        ev, enote = _lg_elevation(sheet, p["boxes"][0], scale, p["trade"], elev_area, p["key"], c["conv"])
+        if enote:
+            notes.append(enote)
+    if bands:
+        _lg_bands(sheet, p, c, vps, (cx - dw / 2.0, band_top), dw)
+    if p["trade"] == "Licht" and p["kind"] == "detail" and sel.get("marks"):
+        k = _lg_licht_marks(sheet, p, c, vps)
+        if k:
+            notes.append("{} DMX-/HAN-Marken".format(k))
+    if p["extra"].get("loads"):
+        _lg_load_labels(sheet, p, c, vps)
+    if sel.get("qr"):
+        qn = _lg_place_qr(sheet, p, fmt, portrait)
+        if qn:
+            notes.append(qn)
     if p["col"]:
-        lx, ly = cx + dw / 2.0 + 6.0, cy + dh / 2.0
-    elif strip:
+        lx, ly = cx + dw / 2.0 + 6.0, cy + dh / 2.0 + (LG_BAND_MM if bands else 0.0)
+    elif strip and rig_tabs:
         lx, ly = cx + dw / 2.0 - 75.0, below[-1][1]
     else:
         lx, ly = cx - dw / 2.0 + 2.0, cy - dh / 2.0 + 40.0
@@ -18102,7 +18172,7 @@ def _lg_build(p, c, sel, template_tb):
     if dnote:
         notes.append(dnote)
     placed = 0
-    if tabs and strip:
+    if tabs and strip and rig_tabs:
         for i, t in enumerate(tabs[:len(below)]):
             placed += _lg_place_tables(sheet, [t], below[i][0], below[i][1])
     elif tabs:
@@ -18126,6 +18196,12 @@ def auto_layout_generator():
     if not plans:
         alert("Layout-Generator", "Nichts ausgewählt oder nichts zu zeigen.")
         return
+    if sel.get("qr"):
+        need = sorted(set(_lg_qr_key(p) for p in plans))
+        links = _lg_qr_links()
+        if any(not links.get(k) for k in need):
+            if qr_links_setup(need) is None:
+                return
     if sel["preview"]:
         plans = _lg_preview(plans, c, sel)
         if not plans:
@@ -18162,6 +18238,473 @@ def auto_layout_generator():
               len(report), "\n".join("{}  {}  {}  {}  {}".format(*r[:5]) for r in report[:28])))
     if sel.get("pdf"):
         planset_pdf_export()
+
+
+# ---------------------------------------------------------------------------
+# v4.21: Teilen, Ansicht, Streifen, DMX-/HAN-Marken, Lastenplan, QR-Code
+# ---------------------------------------------------------------------------
+LG_ELEV_PLAN_SHARE = 0.6     # Bauten mit Ansicht: Grundriss oben 60 %, Ansicht unten 40 %
+LG_ELEV_H_M = 10.0           # Höhe des Ausschnitts der Ansicht
+LG_BAND_MM = 24.0            # Licht-Details: Streifen Steckplatz / Universe oben
+LG_DETAIL_SCALE = 50         # Ziel-Massstab für Licht-Details beim Teilen
+LG_QR_MM = {"A0": 34.0, "A1": 30.0, "A2": 26.0, "A3": 22.0, "A4": 18.0}
+LG_DMX_RGB = (0, 112, 192)
+LG_HAN_RGB = (220, 30, 30)
+
+
+def _lg_split(box, conv, legend):
+    """Lange Position in 2–3 Ausschnitte teilen, damit sie auf A3 quer in 1:50 passt. None = nicht nötig."""
+    ext = _lg_ext(box, conv)
+    if (_lg_scale_for([ext], "A3", False, legend, 20, 1, LG_BAND_MM) or 9999) <= LG_DETAIL_SCALE:
+        return None
+    horiz = ext[0] >= ext[1]
+    lo, hi = (box[0], box[2]) if horiz else (box[1], box[3])
+    ov = 0.5 * conv
+    for k, target in ((2, LG_DETAIL_SCALE), (3, LG_DETAIL_SCALE), (4, LG_DETAIL_SCALE), (2, 100), (3, 100)):
+        step = (hi - lo) / k
+        parts = []
+        for i in range(k):
+            a, b = lo + i * step - (ov if i else 0), lo + (i + 1) * step + (ov if i < k - 1 else 0)
+            parts.append([a, box[1], b, box[3]] if horiz else [box[0], a, box[2], b])
+        exts = [_lg_ext(q, conv) for q in parts]
+        s = _lg_scale_for(exts, "A3", False, legend, 20, k, LG_BAND_MM)
+        if s and s <= target:
+            if target > LG_DETAIL_SCALE and (_lg_scale_for([ext], "A3", False, legend, 20, 1, LG_BAND_MM) or 9999) <= target:
+                return None                                  # passt ungeteilt in 1:100 – nicht teilen
+            return parts
+    return None
+
+
+def _lg_vp_classes(vp, trade):
+    keep = LG_KEEP.get(trade)
+    if not keep:
+        return
+    hide_roots = [r for k, v in GEWERK_CLASS_TREE.items() if k not in keep for r in v]
+    for cl in document_classes():
+        hide = any(cl == r or cl.startswith(r + CLASS_SEP) or cl.startswith(r + "_") for r in hide_roots)
+        if trade == "Bauten" and not hide:
+            hide = any(cl.startswith(r) for r in (".10_", ".11_"))
+        try:
+            vs.SetVPClassVisibility(vp, cl, -1 if hide else 0)
+        except Exception:
+            pass
+
+
+def _lg_maps(vps):
+    """Abbildung Konstruktionsebene → Blatt je Ansichtsbereich: [(box, (x0, x1), (y0, y1), Faktor)]."""
+    maps = []
+    for box, vp in vps:
+        try:
+            (x1, y1), (x2, y2) = vs.GetBBox(vp)
+            vx, vy = (min(x1, x2), max(x1, x2)), (min(y1, y2), max(y1, y2))
+            bw, bh = box[2] - box[0], box[3] - box[1]
+            if bw <= 0 or bh <= 0:
+                continue
+            f = (vx[1] - vx[0]) / bw
+            if abs((vy[1] - vy[0]) / bh - f) > 0.05 * f:
+                continue
+            maps.append((box, vx, vy, f))
+        except Exception:
+            pass
+    return maps
+
+
+def _lg_to_sheet(maps, pt):
+    for box, vx, vy, f in maps:
+        if box[0] <= pt[0] <= box[2] and box[1] <= pt[1] <= box[3]:
+            return vx[0] + (pt[0] - box[0]) * f, vy[0] + (pt[1] - box[1]) * f
+    return None
+
+
+def _lg_group_end(name, number):
+    g = vs.LNewObj()
+    if g:
+        attach_record(g, LAYOUT_RECORD)
+        try:
+            vs.SetName(g, "auviso {} {}".format(name, number))
+        except Exception:
+            pass
+    return g
+
+
+def _lg_line(x1, y1, x2, y2, rgb, lw=10):
+    vs.MoveTo(x1, y1)
+    vs.LineTo(x2, y2)
+    h = vs.LNewObj()
+    try:
+        vs.SetPenFore(h, tuple(int(v) * 257 for v in rgb))
+        vs.SetLW(h, lw)
+    except Exception:
+        pass
+    return h
+
+
+def _lg_part_arrows(sheet, vps):
+    """Pfeil vom Ende eines Ausschnitts zum Anfang des nächsten (wie im Licht-Plan LX3)."""
+    import math
+    mm = (units_per_meter() or 1000.0) / 1000.0
+    vs.Layer(vs.GetLName(sheet))
+    vs.BeginGroup()
+    try:
+        for (b1, v1), (b2, v2) in zip(vps, vps[1:]):
+            try:
+                (ax1, ay1), (ax2, ay2) = vs.GetBBox(v1)
+                (bx1, by1), (bx2, by2) = vs.GetBBox(v2)
+            except Exception:
+                continue
+            p1 = (max(ax1, ax2), min(ay1, ay2) - 1.0 * mm)
+            p2 = (min(bx1, bx2), max(by1, by2) + 1.0 * mm)
+            _lg_line(p1[0], p1[1], p2[0], p2[1], (90, 90, 90), 7)
+            a = math.atan2(p2[1] - p1[1], p2[0] - p1[0])
+            for d in (2.6, -2.6):
+                _lg_line(p2[0], p2[1], p2[0] - 3.0 * mm * math.cos(a + d / 6), p2[1] - 3.0 * mm * math.sin(a + d / 6),
+                         (90, 90, 90), 7)
+    finally:
+        vs.EndGroup()
+    _lg_group_end("Pfeile", vs.GetLName(sheet))
+
+
+def _lg_elevation(sheet, box, scale, trade, area, key, conv):
+    """Ansicht von vorne (Standardansicht 3, orthogonal, verdeckte Kanten) unter dem Grundriss."""
+    vp = vs.CreateVP(sheet)
+    if not vp:
+        return None, "Ansicht konnte nicht erstellt werden"
+    note = ""
+    try:
+        vs.SetObjectVariableReal(vp, 1003, float(scale))
+        vs.SetObjectVariableInt(vp, 1007, 3)          # standardViewFront
+        vs.SetObjectVariableInt(vp, 1000, 0)          # projectionOrthogonal
+        vs.SetObjectVariableInt(vp, 1001, 6)          # renderFinalHiddenLine
+    except Exception as e:
+        note = "Ansicht: {}".format(e)
+    try:
+        h_m = max(1.0, min(LG_ELEV_H_M, area[3] * 0.95 * scale / 1000.0))   # so hoch, wie der Platz unten erlaubt
+        vs.Rect(box[0], h_m * conv, box[2], 0)
+        crop = vs.LNewObj()
+        if not vs.SetVPCropObject(vp, crop):
+            try:
+                vs.DelObject(crop)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    _lg_vp_classes(vp, trade)
+    try:
+        vs.UpdateVP(vp)
+    except Exception:
+        pass
+    attach_record(vp, LAYOUT_RECORD)
+    set_custom_field(vp, LAYOUT_RECORD, "Inhalt", key + " Ansicht")
+    mm = (units_per_meter() or 1000.0) / 1000.0
+    try:
+        (x1, y1), (x2, y2) = vs.GetBBox(vp)
+        vs.HMove(vp, area[0] * mm - (x1 + x2) / 2.0, area[1] * mm - (y1 + y2) / 2.0)
+    except Exception:
+        pass
+    return vp, note or "Ansicht von vorne erstellt – Ausschnitt bitte kontrollieren"
+
+
+def _lg_pos_fixtures(p, c):
+    return c["positions"].get(p["extra"].get("position"), [])
+
+
+def _lg_long_axis(hs):
+    pts = [object_xy(h) for h in hs]
+    if not pts:
+        return 0
+    return 0 if (max(x for x, _ in pts) - min(x for x, _ in pts)) >= (max(y for _, y in pts) - min(y for _, y in pts)) else 1
+
+
+def _lg_circle(cx, cy, r, rgb, text, pt):
+    vs.Oval(cx - r, cy + r, cx + r, cy - r)
+    h = vs.LNewObj()
+    set_fill_rgb(h, rgb)
+    try:
+        vs.SetPenFore(h, (0, 0, 0))
+        vs.SetLW(h, 3)
+    except Exception:
+        pass
+    if text:
+        try:
+            vs.TextJust(2)
+            vs.TextVerticalAlign(3)
+        except Exception:
+            pass
+        _lg_text(cx, cy, text, pt)
+        try:
+            vs.TextJust(1)
+            vs.TextVerticalAlign(1)
+        except Exception:
+            pass
+
+
+def _lg_bands(sheet, p, c, vps, top_left, width):
+    """Zwei Streifen über dem Plan: FID-Kreise nach Steckplatz und nach Universe eingefärbt (wie 3116)."""
+    hs = _lg_pos_fixtures(p, c)
+    if not hs:
+        return
+    mm = (units_per_meter() or 1000.0) / 1000.0
+    ax = _lg_long_axis(hs)
+    hs = sorted(hs, key=lambda h: object_xy(h)[ax])
+    maps = _lg_maps(vps)
+    x0, y0 = top_left
+    lab_w = 24.0
+    span = max(width - lab_w - 6.0, 20.0)
+    single = len(maps) == 1 and ax == 0
+    vs.Layer(vs.GetLName(sheet))
+    vs.BeginGroup()
+    try:
+        for row, (label, fld) in enumerate((("Steckplatz", "soca_box"), ("Universe", "universe"))):
+            y = y0 - 6.0 - row * 10.0
+            _lg_text(x0 * mm, (y + 1.5) * mm, label, 7, True)
+            vals = sorted(set(str(get_field(h, fld) or "–") for h in hs), key=_lg_natkey)
+            col = {v: LG_PALETTE[i % len(LG_PALETTE)] for i, v in enumerate(vals)}
+            n = len(hs)
+            for i, h in enumerate(hs):
+                sx = None
+                if single:
+                    q = _lg_to_sheet(maps, object_xy(h))
+                    sx = q[0] / mm if q else None
+                if sx is None:
+                    sx = x0 + lab_w + (span * (i + 0.5) / n)
+                v = str(get_field(h, fld) or "–")
+                _lg_circle(sx * mm, y * mm, 2.6 * mm, col[v], str(get_field(h, "fid") or ""), 5)
+            _lg_line((x0 + lab_w - 2) * mm, (y - 4.5) * mm, (x0 + width) * mm, (y - 4.5) * mm, (200, 200, 200), 2)
+    finally:
+        vs.EndGroup()
+    _lg_group_end("Streifen", p["number"])
+
+
+def _lg_flag(x, y, text, rgb, mm, pt=7):
+    """Farbige Marke mit Text (DMX blau, HAN rot) – linke untere Ecke bei (x, y) in mm."""
+    w = max(10.0, len(text) * 1.55 + 3.0)
+    vs.Rect(x * mm, (y + 4.2) * mm, (x + w) * mm, y * mm)
+    h = vs.LNewObj()
+    set_fill_rgb(h, rgb)
+    _lg_opacity(h, 25)
+    try:
+        vs.SetPenFore(h, tuple(int(v) * 257 for v in rgb))
+        vs.SetLW(h, 7)
+    except Exception:
+        pass
+    vs.Rect(x * mm, (y + 4.2) * mm, (x + 1.2) * mm, y * mm)
+    set_fill_rgb(vs.LNewObj(), rgb)
+    _lg_text((x + 2.0) * mm, (y + 3.6) * mm, text, pt, True)
+
+
+def _lg_feed_info():
+    """Soca-/HAN-Box → (Länge m, Kabeltyp) aus den Zuleitungen (auviso Cable Path)."""
+    out = {}
+    try:
+        paths = collect_record_objects(CABLE_PATH_RECORD)
+    except Exception:
+        paths = []
+    for h in paths:
+        nach = get_custom_field(h, CABLE_PATH_RECORD, "Nach", "").strip().split(" ")[0]
+        if not nach:
+            continue
+        pieces = parse_pieces(get_custom_field(h, CABLE_PATH_RECORD, "Stücke", ""))
+        length = sum(pieces) if pieces else 0.0
+        if not length:
+            try:
+                length = link_path_cable_info(h)["need"]
+            except Exception:
+                length = 0.0
+        typ = get_custom_field(h, CABLE_PATH_RECORD, "Kabeltyp", "").strip()
+        out.setdefault(nach, (length, typ))
+    return out
+
+
+def _lg_han_label(box, feed):
+    length, typ = feed.get(box, (0.0, ""))
+    t = "HAN" if (not typ or "han" in typ.lower()) else typ.split(" ")[0]
+    ln = ("{:g}m ".format(round(length)) if length else "")
+    return "{}{}: {}".format(ln, t, box)
+
+
+def _lg_licht_marks(sheet, p, c, vps):
+    """DMX-Marke am ersten Gerät jedes Universe, HAN-Marke am ersten Gerät jeder Soca-Box."""
+    hs = _lg_pos_fixtures(p, c)
+    maps = _lg_maps(vps)
+    if not hs or not maps:
+        return 0
+    mm = (units_per_meter() or 1000.0) / 1000.0
+    feed = _lg_feed_info()
+    first_u, first_b = {}, {}
+    for h in hs:
+        u = to_int(get_field(h, "universe"), 0)
+        a = to_int(get_field(h, "address"), 0)
+        if u and a and (u not in first_u or a < first_u[u][0]):
+            first_u[u] = (a, h)
+        b = str(get_field(h, "soca_box") or "").strip()
+        pl = to_int(get_field(h, "soca_plug"), 99)
+        if b and (b not in first_b or pl < first_b[b][0]):
+            first_b[b] = (pl, h)
+    n = 0
+    vs.Layer(vs.GetLName(sheet))
+    vs.BeginGroup()
+    try:
+        for u, (_a, h) in sorted(first_u.items()):
+            q = _lg_to_sheet(maps, object_xy(h))
+            if q:
+                _lg_flag(q[0] / mm - 2.0, q[1] / mm - 9.0, "DMX: {}".format(u), LG_DMX_RGB, mm)
+                n += 1
+        for b, (_pl, h) in sorted(first_b.items(), key=lambda t: _lg_natkey(t[0])):
+            q = _lg_to_sheet(maps, object_xy(h))
+            if q:
+                _lg_line(q[0], q[1], q[0], q[1] + 5.0 * mm, LG_HAN_RGB, 7)
+                _lg_flag(q[0] / mm - 2.0, q[1] / mm + 5.0, _lg_han_label(b, feed), LG_HAN_RGB, mm)
+                n += 1
+    finally:
+        vs.EndGroup()
+    _lg_group_end("Marken", p["number"])
+    return n
+
+
+def _lg_load_rows(c):
+    conv = c["conv"]
+    try:
+        loads = link_rig_loads() or {}
+    except Exception:
+        loads = {}
+    rows = []
+    total = 0.0
+    for h in sorted(c["hoists"], key=lambda h: _lg_natkey(_hoist_vals(h).get("id") or "")):
+        v = _hoist_vals(h)
+        x, y = object_xy(h)
+        ld, cap = loads.get(_link_uid(h), [None, 0])
+        try:
+            cap = cap or _hoist_capacity_kg(h) or to_float(v.get("cap"), 0.0)
+        except Exception:
+            pass
+        total += ld or 0.0
+        rows.append([v.get("id") or "?", v.get("pos") or "", "{:.2f}".format(x / conv), "{:.2f}".format(y / conv),
+                     str(v.get("height") or ""), "{:.0f}".format(ld) if ld is not None else "", "{:g}".format(cap) if cap else "",
+                     v.get("type") or ""])
+    rows.append(["Total", "{} Punkte".format(len(rows)), "", "", "", "{:.0f}".format(total), "", ""])
+    note = ("* Last = Richtwert aus dem Plan (Geräte, Boxen, Traversen). Vor der Weitergabe an den Hallenbetreiber "
+            "von der zuständigen Fachperson prüfen lassen (Braceworks / Statik). X / Y in m ab Nullpunkt der Zeichnung.")
+    return ["Punkt", "Position", "X m", "Y m", "Höhe", "Last kg*", "Nennlast kg", "Motortyp"], rows, note
+
+
+def _lg_load_labels(sheet, p, c, vps):
+    """Am Lastenplan: neben jedem Motor 'ID  Last kg'."""
+    maps = _lg_maps(vps)
+    if not maps:
+        return
+    mm = (units_per_meter() or 1000.0) / 1000.0
+    try:
+        loads = link_rig_loads() or {}
+    except Exception:
+        loads = {}
+    pt = 9 if p["fmt"] in ("A0", "A1") else 7
+    vs.Layer(vs.GetLName(sheet))
+    vs.BeginGroup()
+    try:
+        for h in c["hoists"]:
+            q = _lg_to_sheet(maps, object_xy(h))
+            if not q:
+                continue
+            ld = loads.get(_link_uid(h), [None])[0]
+            txt = "{}  {}".format(_hoist_vals(h).get("id") or "", "{:.0f} kg".format(ld) if ld is not None else "? kg")
+            _lg_text(q[0] + 2.5 * mm, q[1] + 4.0 * mm, txt, pt, True, GEWERK_COLOR["Rigging"])
+    finally:
+        vs.EndGroup()
+    _lg_group_end("Lasten", p["number"])
+
+
+# --- QR-Code pro Gewerk --------------------------------------------------------
+LG_QR_KEYS = ["Übersicht"] + LG_TRADES
+
+
+def _lg_qr_key(p):
+    return p["trade"] or "Übersicht"
+
+
+def _lg_qr_links():
+    try:
+        d = json.loads(saved_get("lg_qr::" + _doc_stem(), "{}"))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def qr_links_setup(keys=None):
+    """Link pro Gewerk für den QR-Code auf den Plänen (z. B. dynamischer ME-QR-Link oder Dropbox-Ordner)."""
+    links = _lg_qr_links()
+    keys = keys or LG_QR_KEYS
+    lines = ["# Gewerk ; Link (leer = kein QR-Code auf diesen Plänen)"]
+    lines += ["{} ; {}".format(k, links.get(k, "")) for k in LG_QR_KEYS if k in keys or links.get(k)]
+    text = _ask_lines("QR-Links pro Gewerk",
+                      "Der QR-Code auf jedem Plan führt zu diesem Link. Bei euch sind es dynamische ME-QR-Codes "
+                      "(z. B. https://q.me-qr.com/…) oder direkt der Dropbox-Ordner des Gewerks. Wird pro Projekt "
+                      "({}) gespeichert.".format(_doc_stem()), lines, "", "Speichern")
+    if text is None:
+        return None
+    for k, v in (r[:2] for r in _split_lines(text, 2)):
+        k = k.strip()
+        if k in LG_QR_KEYS:
+            if v.strip():
+                links[k] = v.strip()
+            else:
+                links.pop(k, None)
+    saved_set("lg_qr::" + _doc_stem(), json.dumps(links))
+    return links
+
+
+def _lg_place_qr(sheet, p, fmt, portrait):
+    """QR-Code mit Gewerk-Label unten links über dem Plankopf."""
+    key = _lg_qr_key(p)
+    link = _lg_qr_links().get(key, "")
+    if not link:
+        return "kein QR-Link für " + key
+    try:
+        m = qr_matrix(link)
+    except Exception as e:
+        return "QR-Code: {}".format(e)
+    mm = (units_per_meter() or 1000.0) / 1000.0
+    pw, ph = _lg_paper(fmt, portrait)
+    size = LG_QR_MM[fmt]
+    lab = max(4.0, size * 0.2)
+    x0 = -pw / 2.0 + LAYOUT_MARGIN_MM + 3.0
+    yb = -ph / 2.0 + LAYOUT_MARGIN_MM + LG_TB_MM[fmt] + 3.0
+    n = len(m)
+    cell = size / (n + 2)
+    vs.Layer(vs.GetLName(sheet))
+    vs.BeginGroup()
+    try:
+        vs.Rect(x0 * mm, (yb + lab + size) * mm, (x0 + size) * mm, yb * mm)
+        bg = vs.LNewObj()
+        set_fill_rgb(bg, (255, 255, 255))
+        try:
+            vs.SetPenFore(bg, (0, 0, 0))
+            vs.SetLW(bg, 14)
+        except Exception:
+            pass
+        qx, qy = x0 + cell, yb + lab + size - cell
+        for r, row in enumerate(m):
+            ci = 0
+            while ci < n:
+                if row[ci]:
+                    st = ci
+                    while ci < n and row[ci]:
+                        ci += 1
+                    vs.Rect((qx + st * cell) * mm, (qy - r * cell) * mm, (qx + ci * cell) * mm, (qy - (r + 1) * cell) * mm)
+                    rh = vs.LNewObj()
+                    set_fill_rgb(rh, (0, 0, 0))
+                    try:
+                        vs.SetLW(rh, 0)
+                    except Exception:
+                        pass
+                else:
+                    ci += 1
+        vs.Rect(x0 * mm, (yb + lab) * mm, (x0 + size) * mm, yb * mm)
+        set_fill_rgb(vs.LNewObj(), (0, 0, 0))
+        t = _lg_text((x0 + 1.5) * mm, (yb + lab - 0.8) * mm, key.upper(), 7 if size < 25 else 9, True, (255, 255, 255))
+    finally:
+        vs.EndGroup()
+    _lg_group_end("QR", p["number"])
+    return ""
 
 
 def _gvw_free_numbers(n, used=None):
@@ -18233,6 +18776,10 @@ TOOLS = [
      "Dialog mit Gewerk × Übersicht / Details (Trusssysteme, Positionen, Bereiche), Format- und Massstabsvorschlag "
      "(Übersichten A2–A0, Details A4/A3), Plannummern nach GVW26, Plankopf-Stil nach Format und Gewerk, Legende, "
      "Tabellen und Datenvisualisierung (z. B. Universe, Motor-Auslastung, Trusssystem) pro Plan."),
+    ("PROJ", "Pläne und Export", "QR-Links pro Gewerk", "qr_links_setup",
+     "Link pro Gewerk für den QR-Code auf den Plänen",
+     "Link pro Gewerk (z. B. dynamischer ME-QR-Code oder Dropbox-Ordner), den der Layout-Generator als QR-Code "
+     "mit Gewerk-Label unten links auf jeden Plan setzt. Wird pro Projekt gespeichert."),
     ("PROJ", "Pläne und Export", "Planset PDF Export", "planset_pdf_export",
      "Alle Planebenen als ein PDF, nach Plan-Nr.",
      "Alle Planebenen in Plannummer-Reihenfolge als ein PDF neben die Datei: Projekt-Nr_Projekt_Planset_Datum_RevX.pdf."),
@@ -18612,6 +19159,7 @@ QUICK_TOOLS = [
     ("120 Pretty Patch", "pretty_patch", "Schöne Tabellen: DMX, Positionen, Strom, Motoren, Truss", "PROJ › Pläne und Export"),
     ("121 Baustein speichern", "baustein_speichern", "Markierte Objekte als wiederverwendbaren Baustein", "PROJ › Bausteine"),
     ("122 Baustein einsetzen", "baustein_einsetzen", "Gespeicherten Aufbau per Klick in den Plan setzen", "PROJ › Bausteine"),
+    ("123 QR-Links pro Gewerk", "qr_links_setup", "Link pro Gewerk für den QR-Code auf den Plänen", "PROJ › Pläne und Export"),
     ("201 Auto FID", "auto_naming_fixture", "Nach Lampentyp (101ff, 201ff) und Richtung", "FIX › Nummern"),
     ("202 Gerätenummer → FID", "copy_unit_to_fid", "Gerätenummer oder anderes Feld ins FID-Feld", "FIX › Nummern"),
     ("203 Positionen", "positions_tool", "Position setzen oder von der nächsten Traverse", "FIX › Positionen"),
