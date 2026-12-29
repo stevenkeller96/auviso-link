@@ -1,9 +1,11 @@
 {
- "version": "4.19.0",
- "date": "2026-12-29 23:04",
+ "version": "4.20.0",
+ "date": "2026-12-29 23:55",
  "notes": [
-  "Lage der Traversen und Klassenliste für die Draufsicht in der App",
-  "Klasse lässt sich aus der App für mehrere Geräte setzen (Mehrfach-Ändern)"
+  "Layout-Generator mit Dialog: Gewerk × Übersicht / Details, Format und Massstab werden vorgeschlagen",
+  "Plannummern nach GVW26 (Formatziffer + laufende Nummer), auch für die Motoren-Layouts",
+  "Datenvisualisierung pro Plan (Universe, Motor-Auslastung, Trusssystem, Typ …) mit Legende",
+  "Rigging-Details: mehrere Trusssysteme pro A3 mit Traversenstückliste unter jedem System"
  ],
  "palette_hash": "ee60bc61d0fcd460",
  "plugin_hash": "6fb7a9425e659b72"

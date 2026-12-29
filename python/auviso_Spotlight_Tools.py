@@ -31,7 +31,7 @@ from datetime import datetime
 PLUGIN_NAME = "auviso Spotlight Tools"
 
 
-VERSION = "4.19.0"
+VERSION = "4.20.0"
 
 
 UNIVERSE_SIZE = 512
@@ -13123,7 +13123,8 @@ def qr_labels():
 # Auto Layout Generator: Planebenen mit Format, Massstab, Ansichtsbereich und Plankopf
 #   Übersicht A1 / A0 (je nach Grösse), Gewerksübersichten A2, Positionsdetails (LX1 …) A3
 # ---------------------------------------------------------------------------
-PAPER_MM = {"A0": (1189.0, 841.0), "A1": (841.0, 594.0), "A2": (594.0, 420.0), "A3": (420.0, 297.0)}
+PAPER_MM = {"A0": (1189.0, 841.0), "A1": (841.0, 594.0), "A2": (594.0, 420.0), "A3": (420.0, 297.0),
+            "A4": (297.0, 210.0)}
 LAYOUT_MARGIN_MM = 10.0
 # Platz für Plankopf / Legende: rechts (A0-A2) bzw. unten (A3), in mm
 LAYOUT_RESERVE_MM = {"A0": ("right", 190.0), "A1": ("right", 190.0), "A2": ("right", 190.0), "A3": ("bottom", 45.0)}
@@ -13312,7 +13313,7 @@ def _tb_param_names(tb):
         return []
 
 
-def _tb_fit_to_sheet(tb, fmt):
+def _tb_fit_to_sheet(tb, fmt, landscape=True):
     """Plankopf (Title Block Border) auf das Papierformat der Planebene stellen und mittig setzen.
     Die Parameternamen unterscheiden sich je nach Version/Sprache – sie werden am Objekt gesucht."""
     done = []
@@ -13333,7 +13334,8 @@ def _tb_fit_to_sheet(tb, fmt):
             vs.SetRField(tb, TITLEBLOCK_PIO_RECORD, nm, val)
             done.append("{}={}".format(nm, val))
         elif "orient" in low:
-            val = "Querformat" if cur in ("Hochformat", "Querformat") else "Landscape"
+            de = cur in ("Hochformat", "Querformat")
+            val = ("Querformat" if de else "Landscape") if landscape else ("Hochformat" if de else "Portrait")
             if cur and cur != val:
                 vs.SetRField(tb, TITLEBLOCK_PIO_RECORD, nm, val)
                 done.append("{}={}".format(nm, val))
@@ -13376,7 +13378,10 @@ def _tb_style_score(name, fmt, landscape, term):
     """Passt der Stilname zu Format und Ausrichtung? None = passt nicht."""
     low = " " + name.lower().replace("-", " ") + " "
     if not re.search(r"(^|[^a-z0-9])" + fmt.lower() + r"([^0-9]|$)", low):
-        return None
+        rng = re.search(r"a\s*([0-4])\s*(?:bis|to|\u2013|_)\s*a\s*([0-4])", low)      # z. B. 'A2 bis A3'
+        n = int(fmt[1:]) if fmt[1:].isdigit() else -1
+        if not (rng and min(int(rng.group(1)), int(rng.group(2))) <= n <= max(int(rng.group(1)), int(rng.group(2)))):
+            return None
     land = any(w in low for w in TB_LANDSCAPE_WORDS)
     port = any(w in low for w in TB_PORTRAIT_WORDS)
     if (landscape and port and not land) or (not landscape and land and not port):
@@ -13410,7 +13415,7 @@ def _tb_apply_style(tb, search, fmt=None, landscape=True):
     return ""
 
 
-def _place_title_block(sheet, number, title, template_tb, fmt=None, style=None):
+def _place_title_block(sheet, number, title, template_tb, fmt=None, style=None, landscape=True):
     tbs = [h for h in _sheet_children(sheet) if is_title_block_border(h)]
     tb = tbs[0] if tbs else None
     if not tb:
@@ -13425,8 +13430,8 @@ def _place_title_block(sheet, number, title, template_tb, fmt=None, style=None):
     if tb:
         _pm_set(tb, TITLEBLOCK_SHEET_RECORD, TITLEBLOCK_SHEET_FIELDS["sheet_number"], number)
         _pm_set(tb, TITLEBLOCK_SHEET_RECORD, TITLEBLOCK_SHEET_FIELDS["sheet_title"], title)
-        _TB_LAST["style"] = _tb_apply_style(tb, style, fmt) if (style or fmt) else ""
-        _TB_LAST["fit"] = _tb_fit_to_sheet(tb, fmt) if fmt else []
+        _TB_LAST["style"] = _tb_apply_style(tb, style, fmt, landscape) if (style or fmt) else ""
+        _TB_LAST["fit"] = _tb_fit_to_sheet(tb, fmt, landscape) if fmt else []
         try:
             vs.ResetObject(tb)
         except:
@@ -13493,7 +13498,7 @@ def _make_viewport(sheet, box, scale, fmt, trade):
     return vp, note
 
 
-def auto_layout_generator():
+def auto_layout_generator_classic():
     plans, positions = _layout_candidates()
     if not plans:
         alert("Auto Layout Generator", "Keine Objekte auf Konstruktionsebenen gefunden.")
@@ -16632,10 +16637,11 @@ def motor_layout_generator():
              "# bei mehreren passenden gewinnt der mit diesem Begriff im Namen (leer lassen = egal):",
              "Plankopf-Stil ; Rigging",
              "# Plan-Nr. ; Titel ; Format (A0-A3) ; Massstab (auto oder 1:50) ; Inhalt (Alle / Position X)"]
-    lines.append(" ; ".join(["{}.00".format(MOTOR_SHEET_PREFIX), "Motorenplan Übersicht", fmt0, "auto", "Alle"]))
+    run = _gvw_free_numbers(len(by_pos) + 1)              # Plannummern nach GVW26: Format + laufende Nummer
+    lines.append(" ; ".join(["{}{:03d}".format(LG_FMT_DIGIT[(fmt0, False)], run[0]), "Rigging Motoren", fmt0, "auto", "Alle"]))
     for i, p in enumerate(by_pos, 1):
-        lines.append(" ; ".join(["{}.{:02d}".format(MOTOR_SHEET_PREFIX, i), "Motoren " + p, "A3", "auto",
-                                 "Position " + p]))
+        lines.append(" ; ".join(["{}{:03d}".format(LG_FMT_DIGIT[("A3", False)], run[i]), "Rigging Motoren " + p, "A3",
+                                 "auto", "Position " + p]))
     text = _ask_lines("Motoren-Layouts",
                       "{} Motoren an {} Positionen. Vorschlag: Übersicht + ein Plan pro Position, je mit Motorenplan "
                       "(nur Rigging sichtbar), Legende und Motorentabelle rechts. Zeilen löschen oder ändern."
@@ -16662,6 +16668,8 @@ def motor_layout_generator():
             continue
         fmt = (fmt or "A3").upper().replace(" ", "")
         fmt = fmt if fmt in PAPER_MM else "A3"
+        if re.match(r"^\d{4}$", number):                     # erste Ziffer = Format (GVW26)
+            number = LG_FMT_DIGIT[(fmt, False)] + number[1:]
         content = (content or "Alle").strip()
         sel = rows if not content.lower().startswith("position ") else by_pos.get(content[9:].strip(), [])
         if not sel:
@@ -17094,6 +17102,1083 @@ TABS = [
     ("SET",  "SET",  "Einstellungen werden benutzerbezogen gespeichert und bleiben nach einem Neustart erhalten."),
 ]
 
+
+# ===========================================================================
+# v4.20: Layout-Generator (Dialog Gewerk × Übersicht / Details, Format- und Massstabsvorschlag,
+#        Plannummern nach GVW26, Datenvisualisierung pro Plan)
+# ===========================================================================
+# Plannummer GVW26: 1. Ziffer = Format, dann laufende Nummer im Projekt (3113 = A3 quer, Plan 113)
+LG_FMT_DIGIT = {("A0", False): "0", ("A0", True): "0", ("A1", False): "1", ("A1", True): "1",
+                ("A2", False): "2", ("A2", True): "2", ("A3", False): "3", ("A3", True): "4",
+                ("A4", False): "4", ("A4", True): "5"}
+LG_TB_MM = {"A0": 40.0, "A1": 40.0, "A2": 40.0, "A3": 30.0, "A4": 30.0}       # Plankopf-Streifen unten
+LG_LEGEND_MM = {"A0": 180.0, "A1": 160.0, "A2": 130.0, "A3": 90.0, "A4": 65.0}  # Legenden-Spalte rechts
+LG_SCALES = (10, 20, 25, 50, 100, 150, 200, 250, 300, 500, 750, 1000)
+LG_OVERVIEW_MAX = 100        # Übersicht: kleinstes Format (A2 → A0), das mindestens 1:100 erlaubt
+LG_DETAIL_MAX = {"Licht": 100, "Rigging": 100, "Audio": 100, "Video": 100, "Bauten": 150}
+LG_A4_MAX = 50               # A4 nur, wenn der Detailplan dort mindestens 1:50 erreicht
+LG_TRADES = ["Rigging", "Licht", "Audio", "Video", "Bauten"]
+LG_CLUSTER_GAP_M = {"Audio": 4.0, "Video": 4.0, "Bauten": 3.0}
+LG_KEEP = {None: None, "Rigging": ("Rigging", "Sonstige"), "Licht": ("Licht", "Rigging", "Sonstige"),
+           "Audio": ("Audio", "Rigging", "Sonstige"), "Video": ("Video", "Rigging", "Sonstige"),
+           "Bauten": ("Sonstige",)}
+LG_DV = {"Übersicht": ["Keine", "Gewerk"],
+         "Rigging": ["Keine", "Motor-Auslastung", "Motortyp", "Trusssystem", "Traversen-Serie"],
+         "Licht": ["Keine", "Universe", "Steckplatz", "Gerätetyp", "Position", "Mode"],
+         "Audio": ["Keine", "Typ", "Klasse"], "Video": ["Keine", "Typ", "Klasse"],
+         "Bauten": ["Keine", "Typ", "Klasse"]}
+LG_PALETTE = [(230, 25, 75), (60, 180, 75), (0, 130, 200), (245, 130, 48), (145, 30, 180), (70, 200, 200),
+              (240, 50, 230), (160, 200, 40), (250, 190, 212), (0, 128, 128), (170, 110, 40), (128, 0, 0),
+              (128, 128, 0), (0, 0, 128), (255, 215, 0), (110, 110, 110)]
+LG_LOAD_BANDS = [(70, (40, 170, 70), "unter 70 %"), (90, (240, 200, 0), "70–90 %"),
+                 (100, (245, 130, 48), "90–100 %"), (1e9, (220, 30, 30), "über 100 %")]
+LG_MARKS_MAX = 3000
+
+
+def _lg_paper(fmt, portrait):
+    w, h = PAPER_MM[fmt]
+    return (h, w) if portrait else (w, h)
+
+
+def _lg_area(fmt, portrait, legend):
+    """Zeichenbereich in mm: (Breite, Höhe, Mitte x, Mitte y) – Blattmitte = 0/0."""
+    pw, ph = _lg_paper(fmt, portrait)
+    m = LAYOUT_MARGIN_MM
+    dw = pw - 2 * m - (LG_LEGEND_MM[fmt] if legend else 0.0)
+    dh = ph - 2 * m - LG_TB_MM[fmt]
+    return max(dw, 20.0), max(dh, 20.0), -pw / 2.0 + m + dw / 2.0, ph / 2.0 - m - dh / 2.0
+
+
+def _lg_scale_for(exts, fmt, portrait, legend, min_scale, strips=1):
+    """Kleinste Massstabszahl, bei der alle Ausschnitte (B, H in m) in ihren Streifen passen."""
+    dw, dh, _, _ = _lg_area(fmt, portrait, legend)
+    sh = dh / max(strips, 1) - (6.0 if strips > 1 else 0.0)
+    for s in [x for x in LG_SCALES if x >= min_scale]:
+        if all(e[0] * 1000.0 / s <= dw and e[1] * 1000.0 / s <= sh for e in exts):
+            return s
+    return None
+
+
+def _lg_best(exts, fmt, legend, min_scale, strips=1):
+    """Beste Ausrichtung für ein Format: (Massstab, hoch) – bei Gleichstand quer."""
+    best = None
+    for portrait in (False, True):
+        s = _lg_scale_for(exts, fmt, portrait, legend, min_scale, strips)
+        if s and (best is None or s < best[0]):
+            best = (s, portrait)
+    return best
+
+
+def _lg_suggest(exts, kind, trade, legend, force=None, strips=1):
+    """Format, Ausrichtung und Massstab vorschlagen. kind: 'overview' oder 'detail'."""
+    if force and force in PAPER_MM:
+        b = _lg_best(exts, force, legend, 10, strips)
+        return (force, b[1], b[0]) if b else (force, False, LG_SCALES[-1])
+    if kind == "overview":
+        steps = [("A2", LG_OVERVIEW_MAX), ("A1", LG_OVERVIEW_MAX), ("A0", LG_OVERVIEW_MAX)]
+        min_s = 50
+    else:
+        lim = LG_DETAIL_MAX.get(trade, 100)
+        steps = [("A4", LG_A4_MAX), ("A3", lim), ("A2", lim), ("A1", 200)]
+        min_s = 20
+        if strips > 1:
+            steps = [("A3", lim), ("A2", lim), ("A1", 200)]
+    for fmt, lim in steps:
+        b = _lg_best(exts, fmt, legend, min_s, strips)
+        if b and b[0] <= lim:
+            return fmt, b[1], b[0]
+    fmt = "A0" if kind == "overview" else steps[-1][0]
+    b = _lg_best(exts, fmt, legend, min_s, strips)
+    return (fmt, b[1], b[0]) if b else (fmt, False, LG_SCALES[-1])
+
+
+def _lg_fmt_text(fmt, portrait):
+    return "{} {}".format(fmt, "hoch" if portrait else "quer")
+
+
+def _lg_parse_fmt(txt, default=("A3", False)):
+    t = str(txt or "").upper()
+    m = re.search(r"A\s*([0-4])", t)
+    if not m:
+        return default
+    return "A" + m.group(1), ("HOCH" in t or "PORTRAIT" in t)
+
+
+# ---------------------------------------------------------------------------
+# Inhalte finden
+# ---------------------------------------------------------------------------
+def _lg_in(h, g):
+    if g == "Bauten":
+        c = _class_of(h).lower()
+        return (_in_trade(h, "Sonstige") or any(k in c for k in ("bauten", "bühne", "buehne", "deko", ".60_"))) \
+            and not any(_in_trade(h, x) for x in ("Rigging", "Licht", "Audio", "Video"))
+    return _in_trade(h, g)
+
+
+def _lg_bbox(h):
+    try:
+        (x1, y1), (x2, y2) = vs.GetBBox(h)
+        return [min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)]
+    except Exception:
+        return None
+
+
+def _lg_pad(box, m, conv):
+    p = m * conv
+    return [box[0] - p, box[1] - p, box[2] + p, box[3] + p] if box else None
+
+
+def _lg_clusters(items, gap):
+    """items: [(h, box)] → Gruppen nahe beieinander liegender Objekte (Abstand < gap), über ein Raster."""
+    n = len(items)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    grid = {}
+    cell = max(gap, 1e-6)
+    for i, (_, b) in enumerate(items):
+        for gx in range(int((b[0] - gap) // cell), int((b[2] + gap) // cell) + 1):
+            for gy in range(int((b[1] - gap) // cell), int((b[3] + gap) // cell) + 1):
+                grid.setdefault((gx, gy), []).append(i)
+    for ids in grid.values():
+        for a in range(len(ids)):
+            ba = items[ids[a]][1]
+            for b_ in ids[a + 1:]:
+                bb = items[b_][1]
+                if ba[0] - gap <= bb[2] and bb[0] - gap <= ba[2] and ba[1] - gap <= bb[3] and bb[1] - gap <= ba[3]:
+                    ra, rb = find(ids[a]), find(b_)
+                    if ra != rb:
+                        parent[ra] = rb
+    groups = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(items[i])
+    return list(groups.values())
+
+
+def _lg_union(boxes):
+    boxes = [b for b in boxes if b]
+    if not boxes:
+        return None
+    return [min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)]
+
+
+def _lg_natkey(t):
+    return [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", str(t))]
+
+
+def _lg_overlap(a, b):
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+def _lg_touch(a, b):
+    """Berühren sich zwei Boxen (auch Linien und Punkte ohne Fläche)?"""
+    return bool(a and b) and a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]
+
+
+def _lg_content():
+    """Alles, was der Generator anbieten kann: Gewerke, Trusssysteme, Positionen, Bereiche."""
+    conv = units_per_meter() or 1.0
+    big = 40.0 * conv                                      # Hallenwände usw. nicht clustern
+    objs = [(h, b) for h in _design_objects() for b in [_lg_bbox(h)] if b]
+    c = {"conv": conv, "all": _lg_union([b for _, b in objs if (b[2] - b[0]) < 4 * big]) or _lg_union([b for _, b in objs]),
+         "trade": {}, "systems": [], "positions": {}, "areas": {}, "pieces": [], "hoists": []}
+    for g in LG_TRADES:
+        c["trade"][g] = [(h, b) for h, b in objs if _lg_in(h, g)]
+    try:
+        c["pieces"] = _truss_pieces_geo()
+    except Exception:
+        c["pieces"] = []
+    try:
+        c["hoists"] = list(collect_hoists())
+    except Exception:
+        c["hoists"] = []
+    # Trusssysteme: benannte zusammen, unbenannte über Nähe
+    named, unnamed = {}, []
+    for p in c["pieces"]:
+        b = _lg_bbox(p["h"])
+        if not b:
+            continue
+        if p["system"]:
+            named.setdefault(p["system"], []).append((p, b))
+        else:
+            unnamed.append((p, b))
+    systems = [(k, v) for k, v in named.items()]
+    for i, grp in enumerate(_lg_clusters(unnamed, 0.3 * conv), 1):
+        systems.append(("System {}".format(i), grp))
+    for name, grp in sorted(systems, key=lambda t: _lg_natkey(t[0])):
+        box = _lg_union([b for _, b in grp])
+        hs = [h for h in c["hoists"] for hb in [_lg_bbox(h)] if hb and _lg_overlap(_lg_pad(box, 0.6, conv), hb) > 0]
+        c["systems"].append({"name": name, "box": box, "pieces": [p for p, _ in grp], "hoists": hs})
+    for h in all_fixtures():
+        p = str(get_field(h, "position") or "").strip()
+        if p:
+            c["positions"].setdefault(p, []).append(h)
+    for g in ("Audio", "Video", "Bauten"):
+        items = [(h, b) for h, b in c["trade"][g] if (b[2] - b[0]) < big and (b[3] - b[1]) < big]
+        areas = []
+        for grp in _lg_clusters(items, LG_CLUSTER_GAP_M[g] * conv):
+            box = _lg_union([b for _, b in grp])
+            best, ov = "", 0.0
+            for s in c["systems"]:
+                o = _lg_overlap(_lg_pad(s["box"], 1.0, conv), box)
+                if o > ov:
+                    best, ov = s["name"], o
+            areas.append({"name": best, "box": box, "objs": [h for h, _ in grp]})
+        areas.sort(key=lambda a: (-(a["box"][2] - a["box"][0]) * (a["box"][3] - a["box"][1])))
+        seen, n = {}, 0
+        for a in areas:
+            if not a["name"] or a["name"] in seen:
+                n += 1
+                a["name"] = (a["name"] + " " if a["name"] else "Bereich ") + str(n)
+            seen[a["name"]] = 1
+        areas.sort(key=lambda a: (a["box"][1] * -1, a["box"][0]))   # hinten → vorne, links → rechts
+        c["areas"][g] = areas
+    return c
+
+
+def _lg_counts(c):
+    return {"Rigging": len(c["systems"]), "Licht": len(c["positions"]),
+            "Audio": len(c["areas"]["Audio"]), "Video": len(c["areas"]["Video"]),
+            "Bauten": len(c["areas"]["Bauten"])}
+
+
+# ---------------------------------------------------------------------------
+# Plan-Vorschläge
+# ---------------------------------------------------------------------------
+def _lg_ext(box, conv):
+    return ((box[2] - box[0]) / conv, (box[3] - box[1]) / conv)
+
+
+def _lg_plans(c, sel):
+    """Liste der Pläne für die Auswahl im Dialog."""
+    conv = c["conv"]
+    plans = []
+
+    def add(key, title, kind, trade, boxes, dv, extra=None):
+        boxes = [b for b in boxes if b]
+        if not boxes:
+            return
+        strips = len(boxes)
+        col = sel["legend"] and strips == 1 and not (trade == "Rigging" and kind == "detail")   # Rigging: Tabelle unter dem System
+        fmt, portrait, scale = _lg_suggest([_lg_ext(b, conv) for b in boxes], kind, trade, col,
+                                           sel["fmt_over"] if kind == "overview" else sel["fmt_det"], strips)
+        plans.append({"key": key, "title": title, "kind": kind, "trade": trade, "boxes": boxes, "col": col,
+                      "fmt": fmt, "portrait": portrait, "scale": scale, "dv": dv, "extra": extra or {}})
+    pad = DETAIL_PADDING_M
+    if sel["over"].get("Gesamt"):
+        add("Übersicht", "Übersicht", "overview", None, [_lg_pad(c["all"], pad, conv)], sel["dv"].get("Gesamt", "Keine"))
+    for g in LG_TRADES:
+        dv = sel["dv"].get(g, "Keine")
+        if sel["over"].get(g):
+            box = _lg_union([b for _, b in c["trade"][g]])
+            if g == "Rigging":
+                box = _lg_union([box] + [s["box"] for s in c["systems"]])
+            add(g + " Übersicht", g + " Übersicht", "overview", g, [_lg_pad(box, pad, conv)], dv)
+        if g == "Rigging" and sel.get("motors") and c["hoists"]:
+            box = _lg_union([_lg_bbox(h) for h in c["hoists"]] + [s["box"] for s in c["systems"]])
+            add("Rigging Motoren", "Rigging Motoren", "overview", "Rigging", [_lg_pad(box, pad, conv)], dv,
+                {"motors": True})
+        if not sel["det"].get(g):
+            continue
+        if g == "Rigging":
+            n = max(1, sel.get("per_sheet", 3))
+            ss = c["systems"]
+            for i in range(0, len(ss), n):
+                grp = ss[i:i + n]
+                names = [s["name"] for s in grp]
+                add("Rigging Detail " + "+".join(names), "Rigging " + " / ".join(names), "detail", "Rigging",
+                    [_lg_pad(s["box"], pad, conv) for s in grp], dv, {"systems": names})
+        elif g == "Licht":
+            for p in sorted(c["positions"], key=_lg_natkey):
+                hs = c["positions"][p]
+                box = _lg_pad(_lg_union([_lg_bbox(h) for h in hs]), pad, conv)
+                tr = [s["box"] for s in c["systems"] if _lg_overlap(s["box"], box) > 0]
+                box = _lg_pad(_lg_union([box] + tr), 0.5, conv) if tr else box
+                add("Licht Detail " + p, "Licht - " + p, "detail", "Licht", [box], dv, {"position": p})
+        else:
+            for a in c["areas"][g]:
+                add(g + " Detail " + a["name"], "{} - {}".format(g, a["name"]), "detail", g,
+                    [_lg_pad(a["box"], pad, conv)], dv, {"area": a["name"]})
+    return plans
+
+
+def _lg_sheets_by_key():
+    """Bestehende Planebenen des Generators: Inhalt-Schlüssel → Planebene."""
+    out = {}
+    for s in _sheet_layers():
+        for h in _sheet_children(s):
+            if has_record(h, LAYOUT_RECORD):
+                k = get_custom_field(h, LAYOUT_RECORD, "Inhalt", "")
+                if k:
+                    out.setdefault(k, s)
+    return out
+
+
+def _lg_numbers(plans, update=True):
+    """Plannummern nach GVW26 vergeben: bestehende Pläne behalten ihre laufende Nummer."""
+    existing = _lg_sheets_by_key() if update else {}
+    used = set()
+    for s in _sheet_layers():
+        n = str(vs.GetLName(s))
+        if re.match(r"^\d{4}$", n):
+            used.add(int(n[1:]))
+    nxt = _gvw_free_numbers(1, used)[0]
+    for p in plans:
+        digit = LG_FMT_DIGIT[(p["fmt"], p["portrait"])]
+        s = existing.get(p["key"])
+        old = str(vs.GetLName(s)) if s else ""
+        if old and re.match(r"^\d{4}$", old):
+            p["number"] = digit + old[1:]
+        else:
+            nxt = _gvw_free_numbers(1, used)[0]
+            used.add(nxt)
+            p["number"] = "{}{:03d}".format(digit, nxt)
+        p["sheet"] = s
+    return plans
+
+
+# ---------------------------------------------------------------------------
+# Dialog
+# ---------------------------------------------------------------------------
+def _lg_dialog(c):
+    counts = _lg_counts(c)
+    tcount = {g: len(c["trade"][g]) for g in LG_TRADES}
+    rows = ["Gesamt"] + LG_TRADES
+    try:
+        saved = json.loads(saved_get("lg_choice", "{}"))
+    except Exception:
+        saved = {}
+    D_HEAD, D_HG, D_HO, D_HD, D_HV = 10, 11, 12, 13, 14
+    base = {r: 100 + 10 * i for i, r in enumerate(rows)}       # +0 Label, +1 Übersicht, +2 Details, +3 Visualisierung
+    D_MOT, D_PER_L, D_PER = 200, 201, 202
+    D_FO_L, D_FO, D_FD_L, D_FD = 210, 211, 212, 213
+    D_LEG, D_PREV, D_UPD, D_PDF = 220, 221, 222, 223
+    D_ALL, D_NONE, D_NOTE = 230, 231, 240
+    FO = ["Automatisch", "A2", "A1", "A0"]
+    FD = ["Automatisch", "A4", "A3", "A2"]
+    dialog = vs.CreateLayout("auviso Layout-Generator", True, "Weiter", "Abbrechen")
+    vs.CreateStaticText(dialog, D_HEAD, "Welche Layouts sollen erstellt werden? Format und Massstab schlage ich pro Plan vor.", 80)
+    vs.CreateStaticText(dialog, D_HG, "Gewerk", 30)
+    vs.CreateStaticText(dialog, D_HO, "Übersicht", 12)
+    vs.CreateStaticText(dialog, D_HD, "Details", 20)
+    vs.CreateStaticText(dialog, D_HV, "Datenvisualisierung", 22)
+    vs.SetFirstLayoutItem(dialog, D_HEAD)
+    vs.SetBelowItem(dialog, D_HEAD, D_HG, 0, 12)
+    vs.SetRightItem(dialog, D_HG, D_HO, 0, 0)
+    vs.SetRightItem(dialog, D_HO, D_HD, 0, 0)
+    vs.SetRightItem(dialog, D_HD, D_HV, 0, 0)
+    det_txt = {"Rigging": "{} Trusssysteme", "Licht": "{} Positionen", "Audio": "{} Bereiche",
+               "Video": "{} Bereiche", "Bauten": "{} Bereiche"}
+    prev = D_HG
+    for r in rows:
+        b = base[r]
+        label = "Gesamt (alle Gewerke)" if r == "Gesamt" else "{}  ({} Objekte)".format(r, tcount[r])
+        vs.CreateStaticText(dialog, b, label, 30)
+        vs.CreateCheckBox(dialog, b + 1, "", )
+        if r == "Gesamt":
+            vs.CreateStaticText(dialog, b + 2, "", 20)
+        else:
+            vs.CreateCheckBox(dialog, b + 2, det_txt[r].format(counts[r]))
+        vs.CreatePullDownMenu(dialog, b + 3, 22)
+        vs.SetBelowItem(dialog, prev, b, 0, 6)
+        vs.SetRightItem(dialog, b, b + 1, 0, 0)
+        vs.SetRightItem(dialog, b + 1, b + 2, 9, 0)
+        vs.SetRightItem(dialog, b + 2, b + 3, 0, 0)
+        prev = b
+    vs.CreateCheckBox(dialog, D_MOT, "Rigging: zusätzlich Motorenplan mit Motorentabelle")
+    vs.CreateStaticText(dialog, D_PER_L, "Trusssysteme pro Rigging-Detailplan:", 34)
+    vs.CreateEditInteger(dialog, D_PER, to_int(saved.get("per_sheet"), 3), 5)
+    vs.CreateStaticText(dialog, D_FO_L, "Format Übersichten:", 34)
+    vs.CreatePullDownMenu(dialog, D_FO, 18)
+    vs.CreateStaticText(dialog, D_FD_L, "Format Details:", 34)
+    vs.CreatePullDownMenu(dialog, D_FD, 18)
+    vs.CreateCheckBox(dialog, D_LEG, "Legende und Tabellen (nur verwendete Symbole)")
+    vs.CreateCheckBox(dialog, D_PREV, "Planliste vor dem Erstellen zeigen (Titel, Format, Massstab ändern)")
+    vs.CreateCheckBox(dialog, D_UPD, "Bestehende Pläne aktualisieren (Nummer bleibt)")
+    vs.CreateCheckBox(dialog, D_PDF, "Danach Planset als PDF exportieren")
+    vs.CreatePushButton(dialog, D_ALL, "Alles anwählen")
+    vs.CreatePushButton(dialog, D_NONE, "Nichts")
+    vs.CreateStaticText(dialog, D_NOTE, "Nummern nach GVW26: 1. Ziffer Format (0-2 = A0-A2, 3 = A3 quer, 4 = A3 hoch / "
+                        "A4 quer, 5 = A4 hoch), dann laufende Nummer. QR-Code bitte wie bisher von Hand einfügen.", 80)
+    vs.SetBelowItem(dialog, prev, D_MOT, 0, 12)
+    vs.SetBelowItem(dialog, D_MOT, D_PER_L, 0, 8)
+    vs.SetRightItem(dialog, D_PER_L, D_PER, 0, 0)
+    vs.SetBelowItem(dialog, D_PER_L, D_FO_L, 0, 10)
+    vs.SetRightItem(dialog, D_FO_L, D_FO, 0, 0)
+    vs.SetBelowItem(dialog, D_FO_L, D_FD_L, 0, 6)
+    vs.SetRightItem(dialog, D_FD_L, D_FD, 0, 0)
+    vs.SetBelowItem(dialog, D_FD_L, D_LEG, 0, 12)
+    vs.SetBelowItem(dialog, D_LEG, D_PREV, 0, 6)
+    vs.SetBelowItem(dialog, D_PREV, D_UPD, 0, 6)
+    vs.SetBelowItem(dialog, D_UPD, D_PDF, 0, 6)
+    vs.SetBelowItem(dialog, D_PDF, D_ALL, 0, 12)
+    vs.SetRightItem(dialog, D_ALL, D_NONE, 8, 0)
+    vs.SetBelowItem(dialog, D_ALL, D_NOTE, 0, 12)
+
+    has = {"Gesamt": bool(c["all"])}
+    for g in LG_TRADES:
+        has[g] = bool(tcount[g]) or (g == "Rigging" and bool(c["systems"]))
+    det_ok = {g: counts[g] > 0 for g in LG_TRADES}
+    st = {"loaded": False, "sel": None}
+    dvlist = lambda r: LG_DV["Übersicht" if r == "Gesamt" else r]
+
+    def setb(i, v):
+        try:
+            vs.SetBooleanItem(dialog, i, bool(v))
+        except Exception:
+            pass
+
+    def getb(i):
+        try:
+            return bool(vs.GetBooleanItem(dialog, i))
+        except Exception:
+            return False
+
+    def pick(ctrl, choices):
+        try:
+            idx = int(vs.GetSelectedChoiceIndex(dialog, ctrl, 0))
+            if 0 <= idx < len(choices):
+                return choices[idx]
+        except Exception:
+            pass
+        t = selected_popup_text(dialog, ctrl, "")
+        return t if t in choices else choices[0]
+
+    def set_all(on):
+        for r in rows:
+            if has[r]:
+                setb(base[r] + 1, on)
+            if r != "Gesamt" and det_ok.get(r):
+                setb(base[r] + 2, on)
+
+    def handler(item, data):
+        if item in (-1, 12255):
+            if not st["loaded"]:
+                so, sd, sv = saved.get("over", {}), saved.get("det", {}), saved.get("dv", {})
+                for r in rows:
+                    b = base[r]
+                    ch = dvlist(r)
+                    fill_popup_once(dialog, b + 3, ch, ch.index(sv[r]) if sv.get(r) in ch else 0)
+                    default_o = r in ("Gesamt", "Rigging", "Licht")
+                    setb(b + 1, has[r] and so.get(r, default_o))
+                    try:
+                        vs.EnableItem(dialog, b + 1, has[r])
+                        vs.EnableItem(dialog, b + 3, has[r])
+                    except Exception:
+                        pass
+                    if r != "Gesamt":
+                        setb(b + 2, det_ok[r] and sd.get(r, r in ("Rigging", "Licht")))
+                        try:
+                            vs.EnableItem(dialog, b + 2, det_ok[r])
+                        except Exception:
+                            pass
+                fill_popup_once(dialog, D_FO, FO, FO.index(saved.get("fmt_over")) if saved.get("fmt_over") in FO else 0)
+                fill_popup_once(dialog, D_FD, FD, FD.index(saved.get("fmt_det")) if saved.get("fmt_det") in FD else 0)
+                setb(D_MOT, bool(c["hoists"]) and saved.get("motors", False))
+                try:
+                    vs.EnableItem(dialog, D_MOT, bool(c["hoists"]))
+                except Exception:
+                    pass
+                setb(D_LEG, saved.get("legend", True))
+                setb(D_PREV, saved.get("preview", True))
+                setb(D_UPD, saved.get("update", True))
+                setb(D_PDF, saved.get("pdf", False))
+                st["loaded"] = True
+            return item
+        if item == D_ALL:
+            set_all(True)
+        elif item == D_NONE:
+            set_all(False)
+        elif item == 1:
+            sel = {"over": {}, "det": {}, "dv": {}}
+            for r in rows:
+                b = base[r]
+                sel["over"][r] = has[r] and getb(b + 1)
+                if r != "Gesamt":
+                    sel["det"][r] = det_ok[r] and getb(b + 2)
+                sel["dv"][r] = pick(b + 3, dvlist(r))
+            sel["motors"] = getb(D_MOT)
+            sel["per_sheet"] = max(1, min(6, get_edit_integer_value(dialog, D_PER, 3)))
+            fo, fd = pick(D_FO, FO), pick(D_FD, FD)
+            sel["fmt_over"] = None if fo == FO[0] else fo
+            sel["fmt_det"] = None if fd == FD[0] else fd
+            sel["legend"], sel["preview"] = getb(D_LEG), getb(D_PREV)
+            sel["update"], sel["pdf"] = getb(D_UPD), getb(D_PDF)
+            st["sel"] = sel
+        return item
+
+    if vs.RunLayoutDialog(dialog, handler) != 1 or not st["sel"]:
+        return None
+    sel = st["sel"]
+    keep = dict(sel)
+    keep["fmt_over"] = sel["fmt_over"] or FO[0]
+    keep["fmt_det"] = sel["fmt_det"] or FD[0]
+    saved_set("lg_choice", json.dumps(keep))
+    return sel
+
+
+def _lg_preview(plans, c, sel):
+    """Planliste als Text: Zeilen löschen, Titel / Format / Massstab / Visualisierung ändern."""
+    lines = ["# Nr ; Titel ; Format (A3 quer, A4 hoch …) ; Massstab ; Visualisierung ; Inhalt (nicht ändern)"]
+    for p in plans:
+        lines.append(" ; ".join([p["number"], p["title"], _lg_fmt_text(p["fmt"], p["portrait"]),
+                                 "1:{}".format(p["scale"]), p["dv"], p["key"]]))
+    info = ("{} Pläne. Format und Massstab sind Vorschläge. Ändert ihr das Format und lasst den Massstab stehen, "
+            "rechne ich den Massstab neu. Die erste Ziffer der Nummer passt sich dem Format an. "
+            "Rigging-Systeme lassen sich neu gruppieren: Inhalt 'Rigging Detail LX1+LX4'. "
+            "Visualisierungen: {}.".format(len(plans), "; ".join(
+                "{}: {}".format(k, ", ".join(v[1:])) for k, v in LG_DV.items())))
+    text = _ask_lines("auviso Layout-Generator – Planliste", info, lines,
+                      "Bestehende Pläne mit gleichem Inhalt werden aktualisiert; Plankopf-Daten bleiben.",
+                      "Pläne erstellen")
+    if text is None:
+        return None
+    by_key = {p["key"]: p for p in plans}
+    conv = c["conv"]
+    out = []
+    for nr, title, fmt_t, scale_t, dv, key in (r[:6] for r in _split_lines(text, 6)):
+        p = by_key.get(key)
+        if p is None and key.startswith("Rigging Detail "):
+            names = [n.strip() for n in key[15:].split("+") if n.strip()]
+            grp = [s for s in c["systems"] if s["name"] in names]
+            if grp:
+                p = {"key": key, "title": title or "Rigging " + " / ".join(names), "kind": "detail",
+                     "trade": "Rigging", "boxes": [_lg_pad(s["box"], DETAIL_PADDING_M, conv) for s in grp],
+                     "col": False,
+                     "fmt": "A3", "portrait": False, "scale": 0, "dv": dv or "Keine",
+                     "extra": {"systems": [s["name"] for s in grp]}, "number": nr, "sheet": None}
+        if p is None:
+            continue
+        p = dict(p)
+        fmt, portrait = _lg_parse_fmt(fmt_t, (p["fmt"], p["portrait"]))
+        scale = to_int(str(scale_t).split(":")[-1], 0)
+        exts = [_lg_ext(b, conv) for b in p["boxes"]]
+        if (fmt, portrait) != (p["fmt"], p["portrait"]) and (scale == p["scale"] or not scale):
+            scale = _lg_scale_for(exts, fmt, portrait, p["col"], 10, len(exts)) or LG_SCALES[-1]
+        elif not scale:
+            fmt, portrait, scale = _lg_suggest(exts, p["kind"], p["trade"], p["col"], fmt, len(exts))
+        p["fmt"], p["portrait"], p["scale"] = fmt, portrait, scale
+        p["title"] = title or p["title"]
+        ch = LG_DV["Übersicht" if p["trade"] is None else p["trade"]]
+        p["dv"] = dv if dv in ch else "Keine"
+        nr = re.sub(r"\s", "", nr or "")
+        digit = LG_FMT_DIGIT[(fmt, portrait)]
+        if re.match(r"^\d{4}$", nr) and nr[1:] == str(p.get("number", ""))[1:]:
+            nr = digit + nr[1:]
+        p["number"] = nr or p.get("number") or ""
+        out.append(p)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Pläne bauen
+# ---------------------------------------------------------------------------
+def _lg_clear(sheet):
+    for h in _sheet_children(sheet):
+        if has_record(h, LAYOUT_RECORD):
+            try:
+                vs.DelObject(h)
+            except Exception:
+                pass
+
+
+def _lg_set_page(sheet, fmt, portrait):
+    w, h = _lg_paper(fmt, portrait)
+    for sw, sh in ((165, 166), (167, 168)):
+        try:
+            vs.SetObjectVariableReal(sheet, sw, w)
+            vs.SetObjectVariableReal(sheet, sh, h)
+        except Exception:
+            pass
+    try:
+        return abs(vs.GetObjectVariableReal(sheet, 165) - w) < 1.0
+    except Exception:
+        return False
+
+
+def _lg_viewport(sheet, box, scale, trade, center_mm, key):
+    vp = vs.CreateVP(sheet)
+    if not vp:
+        return None, "Ansichtsbereich konnte nicht erstellt werden"
+    note = ""
+    try:
+        vs.SetObjectVariableReal(vp, 1003, float(scale))
+    except Exception:
+        pass
+    try:
+        vs.Rect(box[0], box[3], box[2], box[1])
+        crop = vs.LNewObj()
+        if not vs.SetVPCropObject(vp, crop):
+            note = "Ausschnitt nicht gesetzt"
+            try:
+                vs.DelObject(crop)
+            except Exception:
+                pass
+    except Exception as e:
+        note = "Ausschnitt: {}".format(e)
+    keep = LG_KEEP.get(trade)
+    if keep:
+        hide_roots = [r for k, v in GEWERK_CLASS_TREE.items() if k not in keep for r in v]
+        for cl in document_classes():
+            hide = any(cl == r or cl.startswith(r + CLASS_SEP) or cl.startswith(r + "_") for r in hide_roots)
+            if trade == "Bauten" and not hide:
+                hide = any(cl.startswith(r) for r in (".10_", ".11_"))
+            try:
+                vs.SetVPClassVisibility(vp, cl, -1 if hide else 0)
+            except Exception:
+                pass
+    try:
+        vs.UpdateVP(vp)
+    except Exception:
+        pass
+    attach_record(vp, LAYOUT_RECORD)
+    set_custom_field(vp, LAYOUT_RECORD, "Inhalt", key)
+    mm = (units_per_meter() or 1000.0) / 1000.0
+    try:
+        (x1, y1), (x2, y2) = vs.GetBBox(vp)
+        vs.HMove(vp, center_mm[0] * mm - (x1 + x2) / 2.0, center_mm[1] * mm - (y1 + y2) / 2.0)
+    except Exception:
+        pass
+    return vp, note
+
+
+def _lg_text(x, y, text, pt, bold=False, rgb=None):
+    vs.TextOrigin(x, y)
+    vs.CreateText(text)
+    h = vs.LNewObj()
+    try:
+        vs.SetTextSize(h, 0, len(text), pt)
+        if bold:
+            vs.SetTextStyle(h, 0, len(text), 1)
+        if rgb:
+            col = tuple(int(v) * 257 for v in rgb)
+            vs.SetPenFore(h, col)
+            vs.SetFillFore(h, col)
+    except Exception:
+        pass
+    return h
+
+
+def _lg_opacity(h, pct):
+    try:
+        vs.SetOpacityN(h, pct, pct)
+        return
+    except Exception:
+        pass
+    try:
+        vs.SetOpacity(h, pct)
+    except Exception:
+        pass
+
+
+def _lg_obj_type(h):
+    try:
+        t = vs.GetTypeN(h)
+        if t == 15:
+            return str(vs.GetSymName(h) or "") or _class_of(h)
+        if t == 86:
+            rec = vs.GetParametricRecord(h)
+            n = str(vs.GetName(rec) or "") if rec else ""
+            return n or _class_of(h)
+    except Exception:
+        pass
+    return _class_of(h) or "(ohne)"
+
+
+def _lg_dv_items(p, c, boxes):
+    """Für die Visualisierung: [(Wert, Form, Daten)] – Form 'pt' (x, y), 'rect' Box, 'line' (x1, y1, x2, y2)."""
+    dv, trade, conv = p["dv"], p["trade"], c["conv"]
+    inside = lambda b: any(_lg_touch(b, bx) for bx in boxes)
+    items = []
+    if dv == "Keine":
+        return items, None
+    if trade == "Licht":
+        fld = {"Universe": "universe", "Steckplatz": "soca_box", "Gerätetyp": "device_type",
+               "Position": "position", "Mode": "mode"}[dv]
+        for h in all_fixtures():
+            x, y = object_xy(h)
+            if inside([x, y, x, y]):
+                v = str(get_field(h, fld) or "").strip() or "(leer)"
+                items.append(("Universe " + v if fld == "universe" and v != "(leer)" else v, "pt", (x, y)))
+        return items, None
+    if trade == "Rigging" and dv in ("Motor-Auslastung", "Motortyp"):
+        loads = {}
+        if dv == "Motor-Auslastung":
+            try:
+                loads = link_rig_loads() or {}
+            except Exception:
+                loads = {}
+        for h in c["hoists"]:
+            x, y = object_xy(h)
+            if not inside([x, y, x, y]):
+                continue
+            if dv == "Motortyp":
+                items.append((_hoist_vals(h).get("type") or "(ohne Typ)", "pt", (x, y)))
+            else:
+                ld, cap = loads.get(_link_uid(h), [None, 0])
+                if ld is None or not cap:
+                    items.append(("keine Angabe", "pt", (x, y)))
+                else:
+                    pct = 100.0 * ld / cap
+                    band = next(b for b in LG_LOAD_BANDS if pct <= b[0])
+                    items.append((band[2], "pt", (x, y)))
+        return items, ({b[2]: b[1] for b in LG_LOAD_BANDS} if dv == "Motor-Auslastung" else None)
+    if trade == "Rigging":
+        for pc in c["pieces"]:
+            (cx, cy), (ux, uy), hl = pc["c"], pc["u"], pc["half"]
+            seg = (cx - ux * hl, cy - uy * hl, cx + ux * hl, cy + uy * hl)
+            if inside([min(seg[0], seg[2]), min(seg[1], seg[3]), max(seg[0], seg[2]), max(seg[1], seg[3])]):
+                v = (pc["system"] if dv == "Trusssystem" else pc["series"]) or "(ohne)"
+                items.append((v, "line", seg))
+        return items, None
+    if trade is None:                                       # Übersicht: nach Gewerk
+        fixed = {g: GEWERK_COLOR.get("Sonstige" if g == "Bauten" else g) for g in LG_TRADES}
+        for g in LG_TRADES:
+            for h, b in c["trade"][g]:
+                if inside(b):
+                    items.append((g, "rect" if (b[2] - b[0]) > 1.5 * conv or (b[3] - b[1]) > 1.5 * conv else "pt",
+                                  b if (b[2] - b[0]) > 1.5 * conv else ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)))
+        return items, fixed
+    for h, b in c["trade"].get(trade, []):
+        if not inside(b):
+            continue
+        v = _lg_obj_type(h) if dv == "Typ" else (_class_of(h) or "(ohne)")
+        large = (b[2] - b[0]) > 0.8 * conv or (b[3] - b[1]) > 0.8 * conv
+        items.append((v, "rect" if large else "pt", b if large else ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)))
+    return items, None
+
+
+def _lg_draw_dv(sheet, p, c, vps, legend_xy):
+    """Farbige Marken über den Ansichtsbereichen + Legende. vps: [(design-box, vp)]. Gibt (Höhe mm, Notiz)."""
+    boxes = [b for b, _ in vps]
+    items, fixed = _lg_dv_items(p, c, boxes)
+    if not items:
+        return 0.0, ("Visualisierung: keine Daten" if p["dv"] != "Keine" else "")
+    mm = (units_per_meter() or 1000.0) / 1000.0
+    maps = []
+    for box, vp in vps:
+        try:
+            (x1, y1), (x2, y2) = vs.GetBBox(vp)
+            vx = (min(x1, x2), max(x1, x2))
+            vy = (min(y1, y2), max(y1, y2))
+            bw, bh = box[2] - box[0], box[3] - box[1]
+            if bw <= 0 or bh <= 0 or abs((vx[1] - vx[0]) / bw - (vy[1] - vy[0]) / bh) > 0.05 * (vx[1] - vx[0]) / bw:
+                continue
+            maps.append((box, vx, vy, (vx[1] - vx[0]) / bw))
+        except Exception:
+            pass
+    if not maps:
+        return 0.0, "Visualisierung: Ausschnitt nicht lesbar"
+    values = sorted(set(v for v, _, _ in items), key=_lg_natkey)
+    colors = {}
+    for i, v in enumerate(values):
+        colors[v] = (fixed or {}).get(v) or LG_PALETTE[i % len(LG_PALETTE)]
+    counts = {}
+    r_mm = {"A0": 4.0, "A1": 3.5, "A2": 3.0, "A3": 2.4, "A4": 2.0}[p["fmt"]]
+    vs.Layer(vs.GetLName(sheet))
+    vs.BeginGroup()
+    try:
+        for v, shape, d in items[:LG_MARKS_MAX]:
+            col = tuple(int(k) * 257 for k in colors[v])
+            pt = d if shape == "pt" else ((d[0] + d[2]) / 2.0, (d[1] + d[3]) / 2.0)
+            mp = next((m for m in maps if m[0][0] <= pt[0] <= m[0][2] and m[0][1] <= pt[1] <= m[0][3]), None)
+            if not mp:
+                continue
+            box, vx, vy, f = mp
+            tx = lambda x: vx[0] + (x - box[0]) * f
+            ty = lambda y: vy[0] + (y - box[1]) * f
+            counts[v] = counts.get(v, 0) + 1
+            if shape == "pt":
+                cx, cy, r = tx(d[0]), ty(d[1]), r_mm * mm
+                vs.Oval(cx - r, cy + r, cx + r, cy - r)
+                h = vs.LNewObj()
+                set_fill_rgb(h, colors[v])
+                try:
+                    vs.SetPenFore(h, col)
+                    vs.SetLW(h, 7)
+                except Exception:
+                    pass
+                _lg_opacity(h, 55)
+            elif shape == "rect":
+                vs.Rect(tx(max(d[0], box[0])), ty(min(d[3], box[3])), tx(min(d[2], box[2])), ty(max(d[1], box[1])))
+                h = vs.LNewObj()
+                set_fill_rgb(h, colors[v])
+                try:
+                    vs.SetPenFore(h, col)
+                except Exception:
+                    pass
+                _lg_opacity(h, 40)
+            else:
+                vs.MoveTo(tx(d[0]), ty(d[1]))
+                vs.LineTo(tx(d[2]), ty(d[3]))
+                h = vs.LNewObj()
+                try:
+                    vs.SetPenFore(h, col)
+                    vs.SetLW(h, 60 if p["fmt"] in ("A0", "A1") else 40)
+                except Exception:
+                    pass
+                _lg_opacity(h, 60)
+        # Legende
+        x0, y0 = legend_xy
+        lh = 5.0 if p["fmt"] in ("A3", "A4") else 6.5
+        pt = 8 if p["fmt"] in ("A3", "A4") else 11
+        _lg_text(x0 * mm, y0 * mm, "Visualisierung: " + p["dv"], pt + 1, True)
+        y = y0 - lh * 1.6
+        shown = [v for v in values if counts.get(v)]
+        for v in shown[:30]:
+            vs.Rect(x0 * mm, (y + 1.6) * mm, (x0 + 3.5) * mm, (y - 1.9) * mm)
+            set_fill_rgb(vs.LNewObj(), colors[v])
+            _lg_text((x0 + 5.5) * mm, (y + 1.6) * mm, "{}  ({})".format(v, counts[v])[:42], pt)
+            y -= lh
+        if len(shown) > 30:
+            _lg_text((x0 + 5.5) * mm, (y + 1.6) * mm, "… {} weitere".format(len(shown) - 30), pt)
+            y -= lh
+    finally:
+        vs.EndGroup()
+    g = vs.LNewObj()
+    if g:
+        attach_record(g, LAYOUT_RECORD)
+        try:
+            vs.SetName(g, "auviso Visualisierung {}".format(p["number"]))
+        except Exception:
+            pass
+    return y0 - y + 4.0, ""
+
+
+def _lg_tables(p, c, boxes):
+    """Tabellen für die Legenden-Spalte: [(Name, Kopf, Zeilen, Titel)]."""
+    conv = c["conv"]
+    nr = p["number"]
+    inside = lambda b: b and any(_lg_touch(b, bx) for bx in boxes)
+    out = []
+    trade = p["trade"]
+    if p["extra"].get("motors"):
+        rows = [r for r in _motor_rows() if inside(_lg_bbox(r["h"]))]
+        lh, lb, note = _motor_legend(rows)
+        th, tb = _motor_table(rows)
+        return [("auviso LG {} Motoren".format(nr), lh, lb, "Motoren"), ("auviso LG {} Motorliste".format(nr), th, tb, note)]
+    if trade == "Rigging" and p["kind"] == "detail":
+        for s in [s for s in c["systems"] if s["name"] in p["extra"].get("systems", [])]:
+            cnt = {}
+            for pc in s["pieces"]:
+                k = (pc["series"] or "Traverse", round(pc["L"] * 2) / 2.0)
+                cnt[k] = cnt.get(k, 0) + 1
+            rows = [[ser, "{:g} m".format(L), str(n)] for (ser, L), n in sorted(cnt.items())]
+            rows.append(["Total", "{:.1f} m".format(sum(pc["L"] for pc in s["pieces"])), str(len(s["pieces"]))])
+            mot = ", ".join(sorted((_hoist_vals(h).get("id") or "?") for h in s["hoists"]))
+            out.append(("auviso LG {} {}".format(nr, s["name"])[:60], ["Traverse", "Länge", "Anzahl"], rows,
+                        "Traversenstückliste {}{}".format(s["name"], ("  ·  Motoren: " + mot) if mot else "")))
+        return out
+    if trade == "Licht":
+        hs = c["positions"].get(p["extra"].get("position"), []) if p["kind"] == "detail" else \
+            [h for h in all_fixtures() if inside(_lg_bbox(h))]
+        cnt = {}
+        for h in hs:
+            t = str(get_field(h, "device_type") or "(ohne Typ)")
+            cnt[t] = cnt.get(t, 0) + 1
+        rows = [[t, str(n)] for t, n in sorted(cnt.items(), key=lambda x: _lg_natkey(x[0]))]
+        if rows:
+            rows.append(["Total", str(sum(cnt.values()))])
+            out.append(("auviso LG {} Scheinwerfer".format(nr), ["Scheinwerfer", "Anzahl"], rows, "Scheinwerfer"))
+        return out
+    if trade in ("Audio", "Video", "Bauten"):
+        cnt = {}
+        for h, b in c["trade"][trade]:
+            if inside(b):
+                t = _lg_obj_type(h)
+                cnt[t] = cnt.get(t, 0) + 1
+        rows = [[t, str(n)] for t, n in sorted(cnt.items(), key=lambda x: _lg_natkey(x[0]))]
+        if rows:
+            out.append(("auviso LG {} {}".format(nr, trade), ["Symbolname", "Anzahl"], rows, trade))
+        return out
+    try:
+        title, headers, rows = _legend_rows("Übersicht" if trade is None else "Gewerk " + trade, c["positions"])
+        if rows:
+            out.append(("auviso LG {} Legende".format(nr), headers, rows[:LEGEND_MAX_ROWS], title))
+    except Exception:
+        pass
+    return out
+
+
+def _lg_place_tables(sheet, items, x_mm, y_mm):
+    mm = (units_per_meter() or 1000.0) / 1000.0
+    vs.Layer(vs.GetLName(sheet))
+    y = y_mm
+    n = 0
+    for name, headers, rows, title in items:
+        if not rows:
+            continue
+        ws = create_worksheet(name, headers, rows, title) or vs.GetObject(name)
+        if not ws:
+            continue
+        try:
+            img = vs.CreateWSImage(ws, (x_mm * mm, y * mm))
+            if not img:
+                continue
+            attach_record(img, LAYOUT_RECORD)
+            (x1, y1), (x2, y2) = vs.GetBBox(img)
+            y = min(y1, y2) / mm - 6.0
+            n += 1
+        except Exception:
+            pass
+    return n
+
+
+def _lg_build(p, c, sel, template_tb):
+    """Eine Planebene: Seite, Plankopf, Ansichtsbereiche, Visualisierung, Tabellen."""
+    fmt, portrait, scale = p["fmt"], p["portrait"], p["scale"]
+    sheet = p.get("sheet")
+    number = p["number"]
+    if sheet:
+        old = str(vs.GetLName(sheet))
+        if old != number and not vs.GetObject(number):
+            try:
+                vs.SetName(sheet, number)
+            except Exception:
+                number = old
+        else:
+            number = old
+        try:
+            vs.SetObjectVariableString(sheet, 159, p["title"])
+        except Exception:
+            pass
+    else:
+        sheet = _get_or_make_sheet(number, p["title"])
+    p["number"] = number
+    notes = []
+    if not _lg_set_page(sheet, fmt, portrait):
+        notes.append("Papierformat prüfen")
+    _lg_clear(sheet)
+    tb = _place_title_block(sheet, number, p["title"], template_tb, fmt, p["trade"] or "", not portrait)
+    if not tb:
+        notes.append("kein Plankopf")
+    elif _TB_LAST["style"]:
+        notes.append("Plankopf " + _TB_LAST["style"])
+    else:
+        notes.append("kein Plankopf-Stil für {} gefunden".format(_lg_fmt_text(fmt, portrait)))
+    dw, dh, cx, cy = _lg_area(fmt, portrait, p["col"])
+    n = len(p["boxes"])
+    vps = []
+    mm = (units_per_meter() or 1000.0) / 1000.0
+    conv = c["conv"]
+    names = p["extra"].get("systems") or []
+    tabs = _lg_tables(p, c, p["boxes"]) if sel["legend"] else []
+    below = []                                             # (x, y) unter jedem System für dessen Tabelle
+    strip = p["trade"] == "Rigging" and p["kind"] == "detail"
+    for i, box in enumerate(p["boxes"]):
+        if strip:                                          # Streifen wie in euren Rigging-Plänen: Kopfzeile, Plan, Tabelle
+            top = cy + dh / 2.0 - dh * i / n
+            vh = (box[3] - box[1]) / conv * 1000.0 / scale
+            center = (cx, top - 7.0 - vh / 2.0)
+            below.append((cx - dw / 2.0, top - 7.0 - vh - 3.0))
+        else:
+            center = (cx, cy)
+        vp, note = _lg_viewport(sheet, box, scale, p["trade"], center, p["key"])
+        if note:
+            notes.append(note)
+        if vp:
+            vps.append((box, vp))
+            if strip and i < len(names):
+                vs.Layer(vs.GetLName(sheet))
+                t = _lg_text((cx - dw / 2.0) * mm, (cy + dh / 2.0 - dh * i / n) * mm, names[i], 12, True,
+                             GEWERK_COLOR["Rigging"])
+                if t:
+                    attach_record(t, LAYOUT_RECORD)
+    if not vps:
+        return number, "Fehler: " + "; ".join(notes)
+    if p["col"]:
+        lx, ly = cx + dw / 2.0 + 6.0, cy + dh / 2.0
+    elif strip:
+        lx, ly = cx + dw / 2.0 - 75.0, below[-1][1]
+    else:
+        lx, ly = cx - dw / 2.0 + 2.0, cy - dh / 2.0 + 40.0
+    used, dnote = _lg_draw_dv(sheet, p, c, vps, (lx, ly))
+    if dnote:
+        notes.append(dnote)
+    placed = 0
+    if tabs and strip:
+        for i, t in enumerate(tabs[:len(below)]):
+            placed += _lg_place_tables(sheet, [t], below[i][0], below[i][1])
+    elif tabs:
+        placed = _lg_place_tables(sheet, tabs, lx, ly - used)
+    if tabs and placed < len([t for t in tabs if t[2]]):
+        notes.append("Tabellen unvollständig")
+    return number, "; ".join(["OK"] + notes)
+
+
+def auto_layout_generator():
+    """Layout-Generator (v4.20): Dialog Gewerk × Übersicht / Details, Format- und Massstabsvorschlag,
+    Plannummern nach GVW26, Datenvisualisierung und Legende pro Plan."""
+    c = _lg_content()
+    if not c["all"]:
+        alert("Layout-Generator", "Keine Objekte auf Konstruktionsebenen gefunden.")
+        return
+    sel = _lg_dialog(c)
+    if not sel:
+        return
+    plans = _lg_numbers(_lg_plans(c, sel), sel["update"])
+    if not plans:
+        alert("Layout-Generator", "Nichts ausgewählt oder nichts zu zeigen.")
+        return
+    if sel["preview"]:
+        plans = _lg_preview(plans, c, sel)
+        if not plans:
+            return
+    ensure_record_format(LAYOUT_RECORD, [("Inhalt", "")])
+    tbs = all_title_block_borders()
+    template_tb = tbs[0] if tbs else None
+    try:
+        prev = vs.GetLName(vs.ActLayer())
+    except Exception:
+        prev = ""
+    report = []
+    for p in plans:
+        try:
+            number, st = _lg_build(p, c, sel, template_tb)
+            if not template_tb:
+                tb2 = all_title_block_borders()
+                template_tb = tb2[0] if tb2 else None
+        except Exception as e:
+            number, st = p.get("number", ""), "Fehler: {}".format(e)
+        report.append([number, p["title"], _lg_fmt_text(p["fmt"], p["portrait"]), "1:{}".format(p["scale"]),
+                       p["dv"], st])
+    if prev:
+        try:
+            vs.Layer(prev)
+        except Exception:
+            pass
+    report.sort(key=lambda r: r[0][1:] if len(r[0]) == 4 else r[0])
+    create_worksheet("auviso Planset", ["Plan-Nr.", "Titel", "Format", "Massstab", "Visualisierung", "Status"], report,
+                     "Erstellt {}".format(datetime.now().strftime("%d.%m.%Y %H:%M")))
+    alert("Layout-Generator", "{} Pläne:\n\n{}\n\nQR-Code wie gewohnt von Hand einfügen. Plankopf-Daten im "
+          "auviso Plan Manager prüfen. Visualisierungen sind gezeichnete Marken – nach dem Verschieben eines "
+          "Ansichtsbereichs den Generator erneut laufen lassen.".format(
+              len(report), "\n".join("{}  {}  {}  {}  {}".format(*r[:5]) for r in report[:28])))
+    if sel.get("pdf"):
+        planset_pdf_export()
+
+
+def _gvw_free_numbers(n, used=None):
+    """n freie laufende Plannummern (ohne Formatziffer) nach GVW26: nach der höchsten, sonst die erste Lücke."""
+    if used is None:
+        used = set()
+        for s in _sheet_layers():
+            nm = str(vs.GetLName(s))
+            if re.match(r"^\d{4}$", nm):
+                used.add(int(nm[1:]))
+    start = (max(used) + 1) if used else 1
+    cand = list(range(start, 1000)) + list(range(1, start))
+    out = [k for k in cand if k not in used][:n]
+    while len(out) < n:
+        out.append(0)
+    return out
+
 TOOLS = [
     # tab, section, button label, function, short hint (dialog), help text (Anleitung)
     ("PROJ", "Prüfen und Automatik", "Projekt-Check", "project_check",
@@ -17143,11 +18228,11 @@ TOOLS = [
      "Personenstunden für Auf- und Abbau",
      "Mengen aus dem Plan (Geräte, Boxen, Motoren, Traverse, Kabel, Lichterketten) × Minuten pro Einheit, "
      "eigene Posten ergänzbar: Personenstunden pro Gewerk und Auf-/Abbauzeit für N Personen. Richtwert."),
-    ("PROJ", "Pläne und Export", "Auto Layout Generator", "auto_layout_generator",
-     "Planset: Übersicht A1/A0, Gewerke A2, Details A3",
-     "Erstellt Planebenen mit Papierformat, passendem Massstab, Ausschnitt und Plankopf: Übersicht A1 oder A0 je "
-     "nach Grösse, je Gewerk eine A2-Übersicht (andere Gewerke ausgeblendet), je Position (LX1 …) ein A3-Detail. "
-     "Liste vorher anpassbar; erneutes Ausführen aktualisiert statt doppelt anzulegen."),
+    ("PROJ", "Pläne und Export", "Layout-Generator", "auto_layout_generator",
+     "Layouts pro Gewerk: Übersichten und Details, Format/Massstab automatisch",
+     "Dialog mit Gewerk × Übersicht / Details (Trusssysteme, Positionen, Bereiche), Format- und Massstabsvorschlag "
+     "(Übersichten A2–A0, Details A4/A3), Plannummern nach GVW26, Plankopf-Stil nach Format und Gewerk, Legende, "
+     "Tabellen und Datenvisualisierung (z. B. Universe, Motor-Auslastung, Trusssystem) pro Plan."),
     ("PROJ", "Pläne und Export", "Planset PDF Export", "planset_pdf_export",
      "Alle Planebenen als ein PDF, nach Plan-Nr.",
      "Alle Planebenen in Plannummer-Reihenfolge als ein PDF neben die Datei: Projekt-Nr_Projekt_Planset_Datum_RevX.pdf."),
@@ -17518,7 +18603,7 @@ QUICK_TOOLS = [
     ("111 Seating Planner", "curved_seating", "Gebogene Reihen aus Bogen / Linie / Kreis", "PROJ › Bestuhlung"),
     ("112 Seating List", "seating_list", "Plätze aller Bestuhlungen als Tabelle", "PROJ › Bestuhlung"),
     ("113 Build Time Estimator", "build_time_estimate", "Personenstunden für Auf- und Abbau", "PROJ › Planung"),
-    ("114 Auto Layout Generator", "auto_layout_generator", "Planset: Übersicht A1/A0, Gewerke A2, Details A3", "PROJ › Pläne und Export"),
+    ("114 Layout-Generator", "auto_layout_generator", "Übersichten und Details pro Gewerk mit Visualisierung", "PROJ › Pläne und Export"),
     ("115 Planset PDF Export", "planset_pdf_export", "Alle Planebenen als ein PDF, nach Plan-Nr.", "PROJ › Pläne und Export"),
     ("116 auviso Plan Manager", "auviso_plan_manager", "Planköpfe, Plan-Nr., Datum, Revision, Planindex", "PROJ › Pläne und Export"),
     ("117 Planset pro Gewerk", "planset_by_trade", "Ein Plan pro Gewerk, andere Gewerke ausgeblendet", "PROJ › Pläne und Export"),
